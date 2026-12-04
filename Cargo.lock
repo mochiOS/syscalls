@@ -1582,8 +1582,8 @@ dependencies = [
 ]
 
 [[patch.unused]]
-name = "ext4plus"
-version = "0.1.0-rc.2"
+name = "viewkit"
+version = "2.0.0"
 
 [[patch.unused]]
 name = "mochios-appcore"
@@ -1614,10 +1614,6 @@ name = "viewkit"
 version = "2.0.0"
 
 [[patch.unused]]
-name = "viewkit"
-version = "2.0.0"
-
-[[patch.unused]]
 name = "mochios-boot-selection"
 version = "0.1.0"
 
@@ -1630,6 +1626,10 @@ name = "mochios-system-image"
 version = "0.1.0"
 
 [[patch.unused]]
+name = "bootui"
+version = "0.1.0"
+
+[[patch.unused]]
 name = "mnu"
 version = "0.1.0"
 
@@ -1638,5 +1638,5 @@ name = "plugkit"
 version = "0.1.0"
 
 [[patch.unused]]
-name = "bootui"
-version = "0.1.0"
+name = "ext4plus"
+version = "0.1.0-rc.2"
