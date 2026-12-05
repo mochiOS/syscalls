@@ -1169,6 +1169,13 @@ pub mod input {
     pub const RAW_KIND_KEYBOARD: u8 = 1;
     pub const RAW_KIND_MOUSE_PACKET: u8 = 2;
     pub const RAW_KIND_POINTER_ABSOLUTE: u8 = 3;
+    pub const RAW_KIND_POINTER_WHEEL: u8 = 4;
+
+    /// Encodes vertical ticks, positive toward the bottom, on the raw input endpoint.
+    pub const fn raw_pointer_wheel(ticks_down: i16) -> [u8; 8] {
+        let [lo, hi] = ticks_down.to_le_bytes();
+        [RAW_KIND_POINTER_WHEEL, 0, 0, 0, lo, hi, 0, 0]
+    }
 
     /// Private raw ingress, delegated by the system launcher only to input drivers.
     pub const RAW_INPUT_HANDLE_KEY: u64 = 0x494e_5055_5452_4157;
