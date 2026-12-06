@@ -1170,6 +1170,63 @@ pub mod input {
     pub const RAW_KIND_MOUSE_PACKET: u8 = 2;
     pub const RAW_KIND_POINTER_ABSOLUTE: u8 = 3;
     pub const RAW_KIND_POINTER_WHEEL: u8 = 4;
+    pub const RAW_KIND_TOUCH_CONTACT: u8 = 5;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[repr(u8)]
+    pub enum TouchPhase {
+        Started = 1,
+        Moved = 2,
+        Ended = 3,
+        Cancelled = 4,
+    }
+
+    impl TouchPhase {
+        pub const fn decode(value: u8) -> Option<Self> {
+            Some(match value {
+                1 => Self::Started,
+                2 => Self::Moved,
+                3 => Self::Ended,
+                4 => Self::Cancelled,
+                _ => return None,
+            })
+        }
+    }
+
+    /// Finger contact in a device's own ID space. Each axis is normalized to
+    /// the full u16 range. The input service assigns globally unique live IDs.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct RawTouchContact {
+        pub id: u32,
+        pub phase: TouchPhase,
+        pub x: u16,
+        pub y: u16,
+    }
+
+    impl RawTouchContact {
+        pub const LEN: usize = 12;
+
+        pub fn encode(self) -> [u8; Self::LEN] {
+            let mut bytes = [0; Self::LEN];
+            bytes[..2].copy_from_slice(&[RAW_KIND_TOUCH_CONTACT, self.phase as u8]);
+            bytes[4..8].copy_from_slice(&self.id.to_le_bytes());
+            bytes[8..10].copy_from_slice(&self.x.to_le_bytes());
+            bytes[10..12].copy_from_slice(&self.y.to_le_bytes());
+            bytes
+        }
+
+        pub fn decode(bytes: &[u8]) -> Option<Self> {
+            if bytes.len() != Self::LEN || bytes[0] != RAW_KIND_TOUCH_CONTACT || bytes[2..4] != [0; 2] {
+                return None;
+            }
+            Some(Self {
+                id: u32::from_le_bytes(bytes[4..8].try_into().ok()?),
+                phase: TouchPhase::decode(bytes[1])?,
+                x: u16::from_le_bytes(bytes[8..10].try_into().ok()?),
+                y: u16::from_le_bytes(bytes[10..12].try_into().ok()?),
+            })
+        }
+    }
 
     /// Encodes vertical ticks, positive toward the bottom, on the raw input endpoint.
     pub const fn raw_pointer_wheel(ticks_down: i16) -> [u8; 8] {
@@ -1192,6 +1249,8 @@ pub mod input {
     pub const EVENT_KIND_POINTER_BUTTON: u16 = 3;
     pub const EVENT_KIND_POINTER_WHEEL: u16 = 4;
     pub const EVENT_KIND_POINTER_ABSOLUTE: u16 = 5;
+    /// Contact phase in detail, live ID in codepoint, normalized axes in x/y.
+    pub const EVENT_KIND_TOUCH_CONTACT: u16 = 6;
 
     pub const FLAG_PRESS: u16 = 1 << 0;
     pub const FLAG_RELEASE: u16 = 1 << 1;
