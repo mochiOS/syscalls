@@ -8,6 +8,7 @@ pub const SET_DEFERRED_INPUT: u32 = 115;
 pub const PREVIEW: u32 = 116;
 pub const SEND_SOFTWARE_KEY: u32 = 117;
 pub const QUERY_TEXT_INPUT: u32 = 118;
+pub const ACTIVATE_DESKTOP_PROCESS: u32 = 119;
 pub const SET_TEXT_INPUT: u32 = 16;
 pub const EVENT_SOFTWARE_KEY: u32 = 17;
 pub const EVENT_TEXT_INPUT_CHANGED: u32 = 18;
@@ -67,6 +68,22 @@ impl DeferredInput {
         }
         Some(Self { bounds, slop })
     }
+}
+
+/// Ask the window manager to raise an existing desktop window of this process.
+pub fn activate_desktop_process_request(process: u64) -> [u8; 12] {
+    let mut request = [0; 12];
+    put(&mut request, 0, ACTIVATE_DESKTOP_PROCESS);
+    request[4..].copy_from_slice(&process.to_le_bytes());
+    request
+}
+
+pub fn desktop_activation_process(bytes: &[u8]) -> Option<u64> {
+    if bytes.len() != 12 || get(bytes, 0)? != ACTIVATE_DESKTOP_PROCESS {
+        return None;
+    }
+    let process = get64(bytes, 4)?;
+    (process != 0).then_some(process)
 }
 
 pub fn preview_request(window: u64) -> [u8; 12] {
@@ -267,6 +284,15 @@ fn put(bytes: &mut [u8], at: usize, value: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_activation_requires_a_process_and_exact_message_length() {
+        let request = activate_desktop_process_request(0x1_0000_002a);
+        assert_eq!(desktop_activation_process(&request), Some(0x1_0000_002a));
+        assert_eq!(desktop_activation_process(&request[..11]), None);
+        assert_eq!(desktop_activation_process(&activate_desktop_process_request(0)), None);
+        assert_eq!(desktop_activation_process(&preview_request(42)), None);
+    }
 
     #[test]
     fn software_keys_are_scalars_with_only_editor_control_keys() {
