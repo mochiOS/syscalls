@@ -12,6 +12,7 @@ pub const ACTIVATE_DESKTOP_PROCESS: u32 = 119;
 pub const SET_TEXT_INPUT: u32 = 16;
 pub const EVENT_SOFTWARE_KEY: u32 = 17;
 pub const EVENT_TEXT_INPUT_CHANGED: u32 = 18;
+pub const EVENT_TOUCH_CONTACT: u32 = 19;
 pub const VERSION: u32 = 1;
 pub const MAX_WINDOWS: usize = 8;
 pub const HEADER_LEN: usize = 16;
@@ -31,6 +32,71 @@ pub const MANAGED: u32 = 16;
 pub const LEASE: u32 = 1;
 pub const VISIBLE: u32 = 2;
 pub const ACTIVATE: u32 = 4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum ContactPhase {
+    Started = 1,
+    Moved = 2,
+    Ended = 3,
+    Cancelled = 4,
+}
+
+impl ContactPhase {
+    fn decode(value: u32) -> Option<Self> {
+        Some(match value {
+            1 => Self::Started,
+            2 => Self::Moved,
+            3 => Self::Ended,
+            4 => Self::Cancelled,
+            _ => return None,
+        })
+    }
+}
+
+/// One contact on a specific surface. Coordinates are surface-local pixels
+/// and may be outside its bounds after an accepted press.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TouchContact {
+    pub surface: u64,
+    pub id: u32,
+    pub phase: ContactPhase,
+    pub x: i32,
+    pub y: i32,
+}
+
+impl TouchContact {
+    pub const LEN: usize = 32;
+
+    pub fn encode(self) -> [u8; Self::LEN] {
+        let mut bytes = [0; Self::LEN];
+        put(&mut bytes, 0, EVENT_TOUCH_CONTACT);
+        put(&mut bytes, 4, self.x as u32);
+        put(&mut bytes, 8, self.y as u32);
+        put(&mut bytes, 12, self.phase as u32);
+        bytes[16..24].copy_from_slice(&self.surface.to_le_bytes());
+        put(&mut bytes, 24, self.id);
+        bytes
+    }
+
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() != Self::LEN || get(bytes, 0)? != EVENT_TOUCH_CONTACT || get(bytes, 28)? != 0 {
+            return None;
+        }
+        let surface = get64(bytes, 16)?;
+        let id = get(bytes, 24)?;
+        if surface == 0 || id == 0 {
+            return None;
+        }
+        Some(Self {
+            surface,
+            id,
+            phase: ContactPhase::decode(get(bytes, 12)?)?,
+            x: get(bytes, 4)? as i32,
+            y: get(bytes, 8)? as i32,
+        })
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bounds {
@@ -284,6 +350,32 @@ fn put(bytes: &mut [u8], at: usize, value: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn touch_contact_preserves_identity_phase_and_outside_coordinates() {
+        for phase in [ContactPhase::Started, ContactPhase::Moved, ContactPhase::Ended, ContactPhase::Cancelled] {
+            let contact = TouchContact { surface: 0x1234, id: 71, phase, x: -12, y: 1080 };
+            assert_eq!(TouchContact::decode(&contact.encode()), Some(contact));
+        }
+    }
+
+    #[test]
+    fn touch_contact_rejects_invalid_phase_tokens_lengths_and_reserved_bits() {
+        let contact = TouchContact { surface: 0x1234, id: 71, phase: ContactPhase::Started, x: 1, y: 2 };
+        let encoded = contact.encode();
+        assert!(TouchContact::decode(&encoded[..24]).is_none());
+        let mut oversized = [0; TouchContact::LEN + 1];
+        oversized[..TouchContact::LEN].copy_from_slice(&encoded);
+        assert!(TouchContact::decode(&oversized).is_none());
+        assert!(TouchContact::decode(&TouchContact { surface: 0, ..contact }.encode()).is_none());
+        assert!(TouchContact::decode(&TouchContact { id: 0, ..contact }.encode()).is_none());
+        let mut invalid = encoded;
+        put(&mut invalid, 12, 7);
+        assert!(TouchContact::decode(&invalid).is_none());
+        let mut invalid = encoded;
+        put(&mut invalid, 28, 1);
+        assert!(TouchContact::decode(&invalid).is_none());
+    }
 
     #[test]
     fn desktop_activation_requires_a_process_and_exact_message_length() {
