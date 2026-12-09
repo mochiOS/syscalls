@@ -190,7 +190,7 @@ impl<B: Backend, M: elf_mapping::Backend, const N: usize> Library<B, M, N> {
         for object in scope.objects() {
             length = length.max(object.image.output_length().map_err(|_| ENOEXEC)?);
         }
-        self.output.reserve(length)?;
+        self.output.reserve_exact(length)?;
         self.output.length = length;
         self.callbacks
             .slots::<usize>(scope.lifecycle_scratch_len().map_err(|_| ENOEXEC)?)?;

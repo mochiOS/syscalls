@@ -172,15 +172,19 @@ impl<B: Backend> Dependencies<B> {
     fn open_path(&mut self, backend: &B, index: usize, path: &[u8]) -> Result<(), c_int> {
         B::critical(|| {
             self.node_mut(index).path.reserve(path.len())?;
-            let file = backend.open_library(path)?;
-            self.node_mut(index).handle = file.handle;
-            if file.handle == 0
-                || file.rights & posix_protocol::CHECK_EXECUTABLE_RIGHTS
-                    != posix_protocol::CHECK_EXECUTABLE_RIGHTS
-            {
-                return Err(EACCES);
+            // Resident mappings need a real file even when replaying. For
+            // image-only replay the immutable event is already the source.
+            if self.retain_files || backend.replay_dependency(path)?.is_none() {
+                let file = backend.open_library(path)?;
+                self.node_mut(index).handle = file.handle;
+                if file.handle == 0
+                    || file.rights & posix_protocol::CHECK_EXECUTABLE_RIGHTS
+                        != posix_protocol::CHECK_EXECUTABLE_RIGHTS
+                {
+                    return Err(EACCES);
+                }
+                backend.validate_library(file)?;
             }
-            backend.validate_library(file)?;
             let selected = &mut self.node_mut(index).path;
             unsafe { ptr::copy_nonoverlapping(path.as_ptr(), selected.pointer, path.len()) };
             selected.length = path.len();
@@ -323,7 +327,12 @@ impl<B: Backend> Dependencies<B> {
     fn capture(&mut self, backend: &B, index: usize, total: &mut usize) -> Result<(), c_int> {
         let limit = MAX_IMAGE.checked_sub(*total).ok_or(EFBIG)?;
         let node = self.node_mut(index);
-        node.source.capture(backend, node.handle, limit)?;
+        if node.handle == 0 {
+            let bytes = backend.replay_dependency(node.path.bytes())?.ok_or(EACCES)?;
+            node.source.capture_snapshot(bytes, limit)?;
+        } else {
+            node.source.capture(backend, node.handle, limit)?;
+        }
         *total = total.checked_add(node.source.length).ok_or(EFBIG)?;
         let node = self.node(index);
         backend.validate_captured(
@@ -333,7 +342,7 @@ impl<B: Backend> Dependencies<B> {
             },
             node.source.bytes(),
         )?;
-        if !self.retain_files {
+        if !self.retain_files && node.handle != 0 {
             B::critical(|| {
                 let node = self.node_mut(index);
                 B::close(node.handle);
@@ -606,7 +615,7 @@ impl<B: Backend> Dependencies<B> {
             tls.length = length;
         }
         let length = scope.bundle_length().map_err(|_| ENOEXEC)?;
-        output.reserve(length)?;
+        output.reserve_exact(length)?;
         output.length = length;
         let bytes = unsafe { core::slice::from_raw_parts_mut(output.pointer, length) };
         let words = scope.lifecycle_scratch_len().map_err(|_| ENOEXEC)?;
