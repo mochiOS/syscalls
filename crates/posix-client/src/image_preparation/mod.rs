@@ -70,6 +70,12 @@ pub unsafe trait Backend {
         None
     }
     fn read_at(&self, image: u32, output: &mut [u8], offset: usize) -> Result<usize, c_int>;
+    /// Replay may supply the next immutable dependency without manufacturing
+    /// a file. This lookup must not consume the event. Only validate_captured
+    /// can authenticate the selected bytes and advance the transcript.
+    fn replay_dependency(&self, _path: &[u8]) -> Result<Option<&[u8]>, c_int> {
+        Ok(None)
+    }
     fn open_library(&self, path: &[u8]) -> Result<crate::ObjectHandleAttachment<u32>, c_int>;
     fn validate_library(&self, file: crate::ObjectHandleAttachment<u32>) -> Result<(), c_int>;
     /// Check the exact captured input before parsing or emitting an image.
@@ -170,6 +176,29 @@ impl<B: Backend> Buffer<B> {
             }
             self.pointer = pointer;
             self.capacity = capacity;
+            Ok(())
+        })
+    }
+
+    /// Keep replay input alive independently of the borrowed transcript.
+    fn capture_snapshot(&mut self, source: &[u8], limit: usize) -> Result<(), c_int> {
+        if source.len() > limit || source.len() > MAX_IMAGE {
+            return Err(EFBIG);
+        }
+        if source.is_empty() || self.capacity != 0 {
+            return Err(ENOEXEC);
+        }
+        B::critical(|| {
+            let pointer = B::allocate(source.len());
+            if pointer.is_null() {
+                return Err(ENOMEM);
+            }
+            // SAFETY: fresh storage is disjoint from the transcript. Initialize
+            // every byte before publishing the allocation to the node.
+            unsafe { ptr::copy_nonoverlapping(source.as_ptr(), pointer, source.len()) };
+            self.pointer = pointer;
+            self.length = source.len();
+            self.capacity = source.len();
             Ok(())
         })
     }
