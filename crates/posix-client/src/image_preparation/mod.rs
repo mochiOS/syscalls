@@ -64,6 +64,11 @@ pub unsafe trait Backend {
     /// The pointer is null or a live allocation returned by Self::allocate.
     unsafe fn deallocate(pointer: *mut u8);
     fn close(handle: u32);
+    /// Allocation hint for the next capture only. Reads, EOF probing and
+    /// authentication always determine the actual contents and length.
+    fn capture_length_hint(&self) -> Option<usize> {
+        None
+    }
     fn read_at(&self, image: u32, output: &mut [u8], offset: usize) -> Result<usize, c_int>;
     fn open_library(&self, path: &[u8]) -> Result<crate::ObjectHandleAttachment<u32>, c_int>;
     fn validate_library(&self, file: crate::ObjectHandleAttachment<u32>) -> Result<(), c_int>;
@@ -127,26 +132,40 @@ impl<B: Backend> Buffer<B> {
         Ok(self.pointer.cast())
     }
     fn reserve(&mut self, required: usize) -> Result<(), c_int> {
-        if required > MAX_IMAGE {
-            return Err(EFBIG);
-        }
         if required <= self.capacity {
             return Ok(());
+        }
+        if required > MAX_IMAGE {
+            return Err(EFBIG);
         }
         let capacity = required
             .checked_next_power_of_two()
             .unwrap_or(MAX_IMAGE)
             .min(MAX_IMAGE);
+        self.reserve_exact(capacity)
+    }
+
+    // Output sizes are known before emission. Keep geometric growth for
+    // streaming inputs, but don't fault in unused capacity for a final image.
+    fn reserve_exact(&mut self, capacity: usize) -> Result<(), c_int> {
+        if capacity > MAX_IMAGE {
+            return Err(EFBIG);
+        }
+        if capacity <= self.capacity {
+            return Ok(());
+        }
         B::critical(|| {
             let pointer = B::allocate(capacity);
             if pointer.is_null() {
                 return Err(ENOMEM);
             }
             unsafe {
-                ptr::write_bytes(pointer, 0, capacity);
                 if self.length != 0 {
                     ptr::copy_nonoverlapping(self.pointer, pointer, self.length);
                 }
+                // The copied prefix is already initialized. Only the tail
+                // needs zeroing before any slice can borrow the new storage.
+                ptr::write_bytes(pointer.add(self.length), 0, capacity - self.length);
                 B::deallocate(self.pointer);
             }
             self.pointer = pointer;
@@ -171,7 +190,18 @@ impl<B: Backend> Buffer<B> {
                     .checked_add(1)
                     .filter(|n| *n <= limit)
                     .ok_or(EFBIG)?;
-                self.reserve(length.max(PAGE_SIZE.min(limit)))?;
+                let hint = if self.length == 0 {
+                    backend
+                        .capture_length_hint()
+                        .filter(|&n| n >= length && n <= limit)
+                } else {
+                    None
+                };
+                if let Some(size) = hint {
+                    self.reserve_exact(size)?;
+                } else {
+                    self.reserve(length.max(PAGE_SIZE.min(limit)))?;
+                }
                 // SAFETY: fresh zeroed retained capacity covers this byte.
                 unsafe { self.pointer.add(self.length).write(first[0]) };
                 self.length = length;
@@ -384,7 +414,7 @@ impl<B: Backend> Preparation<B> {
                 let pie = mochios_posix_client::pie::Pie::parse(self.source.bytes())
                     .map_err(|_| ENOEXEC)?;
                 let length = pie.output_length().map_err(|_| ENOEXEC)?;
-                self.output.reserve(length)?;
+                self.output.reserve_exact(length)?;
                 self.output.length = length;
                 let mut entropy = [0u8; 8];
                 backend.entropy(&mut entropy)?;

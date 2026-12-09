@@ -606,7 +606,7 @@ impl<B: Backend> Dependencies<B> {
             tls.length = length;
         }
         let length = scope.bundle_length().map_err(|_| ENOEXEC)?;
-        output.reserve(length)?;
+        output.reserve_exact(length)?;
         output.length = length;
         let bytes = unsafe { core::slice::from_raw_parts_mut(output.pointer, length) };
         let words = scope.lifecycle_scratch_len().map_err(|_| ENOEXEC)?;

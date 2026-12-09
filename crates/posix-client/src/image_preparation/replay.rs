@@ -295,6 +295,10 @@ unsafe impl<B: Backend> Backend for Replay<'_, B> {
     fn close(h: u32) {
         B::close(h)
     }
+    fn capture_length_hint(&self) -> Option<usize> {
+        let event = self.next().ok()?;
+        matches!(event.tag, ROOT | DEPENDENCY | INTERPRETER).then_some(event.bytes.len())
+    }
     fn read_at(&self, h: u32, b: &mut [u8], at: usize) -> Result<usize, c_int> {
         self.inner.read_at(h, b, at)
     }

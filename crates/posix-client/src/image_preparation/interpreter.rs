@@ -52,7 +52,7 @@ impl<B: Backend> Interpreter<B> {
         backend.entropy(&mut random)?;
         let launch = Launch::new(main, loader, random).map_err(|_| ENOEXEC)?;
         let length = launch.length();
-        output.reserve(length)?;
+        output.reserve_exact(length)?;
         // SAFETY: output is a fresh retained allocation, disjoint from inputs.
         let bytes = unsafe { core::slice::from_raw_parts_mut(output.pointer, length) };
         if launch.write(bytes).map_err(|_| ENOEXEC)? != length {
