@@ -9,6 +9,7 @@ pub struct Scoped<'a, T: ObjectTransport<Handle = u32>, B: Backend> {
     client: &'a Client<T>,
     scope: ObjectHandleAttachment<u32>,
     mechanisms: &'a B,
+    next_length: core::cell::Cell<Option<(u32, usize)>>,
     identity: crate::process_image::Identity,
     error: fn(ClientError<T::Error>) -> c_int,
 }
@@ -25,6 +26,7 @@ impl<'a, T: ObjectTransport<Handle = u32>, B: Backend> Scoped<'a, T, B> {
             client,
             scope,
             mechanisms,
+            next_length: core::cell::Cell::new(None),
             identity: info.into(),
             error,
         })
@@ -70,11 +72,20 @@ unsafe impl<T: ObjectTransport<Handle = u32>, B: Backend> Backend for Scoped<'_,
             .map_err(self.error)
     }
     fn validate_library(&self, file: ObjectHandleAttachment<u32>) -> Result<(), c_int> {
+        self.next_length.set(None);
         let status = self.client.fstat(file).map_err(self.error)?;
         if status.mode & 0o170000 != 0o100000 {
             return Err(ENOEXEC);
         }
+        // Capture follows validation. A concurrent file change still goes
+        // through the usual byte limit, EOF probe and content authentication.
+        self.next_length
+            .set(usize::try_from(status.size).ok().map(|n| (file.handle, n)));
         Ok(())
+    }
+    fn capture_length_hint_for(&self, image: u32) -> Option<usize> {
+        let (handle, length) = self.next_length.take()?;
+        (handle == image).then_some(length)
     }
     fn validate_captured(&self, source: Source<'_>, bytes: &[u8]) -> Result<(), c_int> {
         self.mechanisms.validate_captured(source, bytes)

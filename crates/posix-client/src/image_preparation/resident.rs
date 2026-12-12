@@ -175,7 +175,7 @@ impl<B: Backend, M: elf_mapping::Backend, const N: usize> Library<B, M, N> {
         // inode reuse cannot substitute another file for a retained identity.
         self.dependencies.retain_files = true;
         self.dependencies
-            .discover(self.source.bytes(), backend, variables, identity, true)?;
+            .discover(self.source.bytes(), None, backend, variables, identity, true)?;
         self.address = address;
         let scope = self.dependencies.scope(self.source.bytes(), address)?
             .with_optional_external_lookup(self.external_lookup);

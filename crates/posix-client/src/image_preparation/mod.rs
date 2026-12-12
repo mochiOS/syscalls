@@ -69,6 +69,10 @@ pub unsafe trait Backend {
     fn capture_length_hint(&self) -> Option<usize> {
         None
     }
+    /// Handle-aware variant for readers of captured memory objects.
+    fn capture_length_hint_for(&self, _image: u32) -> Option<usize> {
+        self.capture_length_hint()
+    }
     fn read_at(&self, image: u32, output: &mut [u8], offset: usize) -> Result<usize, c_int>;
     /// Replay may supply the next immutable dependency without manufacturing
     /// a file. This lookup must not consume the event. Only validate_captured
@@ -221,7 +225,7 @@ impl<B: Backend> Buffer<B> {
                     .ok_or(EFBIG)?;
                 let hint = if self.length == 0 {
                     backend
-                        .capture_length_hint()
+                        .capture_length_hint_for(image)
                         .filter(|&n| n >= length && n <= limit)
                 } else {
                     None
@@ -381,14 +385,21 @@ fn needs_preparation_from(
     Ok(false)
 }
 impl<B: Backend> Preparation<B> {
-    fn build(
+    fn begin(&mut self) -> Result<(), c_int> {
+        if self.started {
+            return Err(EINVAL);
+        }
+        self.started = true;
+        Ok(())
+    }
+
+    fn link(
         &mut self,
         backend: &B,
-        image: u32,
+        transcript: Option<&[u8]>,
         environment: Environment<'_>,
         identity: mochios_posix_client::process_image::Identity,
     ) -> Result<(), c_int> {
-        self.source.capture(backend, image, MAX_IMAGE)?;
         backend.validate_captured(Source::Root, self.source.bytes())?;
         // Classify only the captured bytes. A preliminary read of the mutable
         // source must not select a different loading or verification path.
@@ -428,6 +439,7 @@ impl<B: Backend> Preparation<B> {
             {
                 self.executable = Some(self.dependencies.build(
                     self.source.bytes(),
+                    transcript,
                     &mut self.output,
                     &mut self.lifecycle,
                     &mut self.tls,
@@ -484,6 +496,15 @@ impl<B: Backend> Preparation<B> {
                 self.loaded_objects.length = size;
             }
         }
+        debug_assert_eq!(length, self.image_bytes().len());
+        // No reference to the link graph escapes. Release its captured
+        // libraries before creating the image or blocking on authorization.
+        B::critical(|| drop(core::mem::take(&mut self.dependencies)));
+        Ok(())
+    }
+
+    fn publish(&mut self, backend: &B) -> Result<(), c_int> {
+        let length = self.image_bytes().len();
         B::critical(|| {
             self.handle = backend.create_image(length)?;
             if self.handle == 0 {
@@ -530,11 +551,10 @@ impl<B: Backend> Preparation<B> {
         environment: Environment<'_>,
         identity: crate::process_image::Identity,
     ) -> Result<Prepared<'_>, c_int> {
-        if self.started {
-            return Err(EINVAL);
-        }
-        self.started = true;
-        self.build(backend, image, environment, identity)?;
+        self.begin()?;
+        self.source.capture(backend, image, MAX_IMAGE)?;
+        self.link(backend, None, environment, identity)?;
+        self.publish(backend)?;
         Ok(Prepared {
             image: self.handle,
             source: self.source.bytes(),

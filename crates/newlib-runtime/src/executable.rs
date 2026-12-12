@@ -250,6 +250,15 @@ unsafe impl Backend for Reader {
     fn close(handle: u32) {
         exec_image::Runtime::close(handle)
     }
+    fn capture_length_hint_for(&self, image: u32) -> Option<usize> {
+        // These are read-only snapshots from the executable broker. Keep
+        // streaming reads as the fallback for kernels without this query.
+        let length = syscall_errno(syscall::raw_syscall1(
+            syscall::SyscallNumber::MemoryObjectLength,
+            u64::from(image),
+        )).ok()?;
+        usize::try_from(length).ok()
+    }
     fn read_at(&self, image: u32, out: &mut [u8], offset: usize) -> Result<usize, c_int> {
         exec_image::Runtime.read_at(image, out, offset)
     }

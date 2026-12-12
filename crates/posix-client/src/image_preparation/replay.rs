@@ -193,6 +193,9 @@ unsafe impl<B: Backend> Backend for Recording<B> {
     fn read_at(&self, h: u32, b: &mut [u8], at: usize) -> Result<usize, c_int> {
         self.inner.read_at(h, b, at)
     }
+    fn capture_length_hint_for(&self, image: u32) -> Option<usize> {
+        self.inner.capture_length_hint_for(image)
+    }
     fn open_library(&self, p: &[u8]) -> Result<crate::ObjectHandleAttachment<u32>, c_int> {
         self.inner.open_library(p)
     }
@@ -232,7 +235,33 @@ pub struct Replay<'a, B: Backend> {
     start: usize,
     environment: Environment<'a>,
 }
+/// Authenticated replay output for measurement only. There is no executable
+/// handle: the caller already has a separately prepared image.
+pub struct Measurement<'a> {
+    pub bytes: &'a [u8],
+    pub executable: Option<crate::process_image::Executable>,
+    pub loaded_objects: &'a [u8],
+}
+
 impl<'a, B: Backend> Replay<'a, B> {
+    /// Reconstruct the complete output with the normal loader and policy,
+    /// including the final event check, without publishing another RAM image.
+    pub fn measure<'p>(
+        &self,
+        owner: &'p mut Preparation<Self>,
+        identity: crate::process_image::Identity,
+    ) -> Result<Measurement<'p>, c_int> {
+        owner.begin()?;
+        owner.source.capture_snapshot(self.root(), MAX_IMAGE)?;
+        owner.link(self, Some(self.bytes), self.environment(), identity)?;
+        self.finish()?;
+        Ok(Measurement {
+            bytes: owner.image_bytes(),
+            executable: owner.executable,
+            loaded_objects: owner.loaded_objects.bytes(),
+        })
+    }
+
     /// Validate the complete bounded transcript before allocating loader images.
     pub fn new(inner: &'a B, bytes: &'a [u8]) -> Result<Self, c_int> {
         if bytes.len() > MAX_IMAGE {

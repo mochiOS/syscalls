@@ -7,6 +7,11 @@ use core::sync::atomic::{AtomicU32, Ordering};
 pub const INITIALIZER: u32 = u32::MAX;
 const DESTROYED: u32 = u32::MAX - 1;
 const WRITER: u32 = 1 << 31;
+// A statically initialized private lock can cycle between INITIALIZER and
+// this state while only one writer uses it. Any competing acquisition
+// promotes it to the ordinary protocol before returning a wait snapshot.
+// Explicitly initialized (including process-shared) locks keep their ABI.
+const SOLO_WRITER: u32 = WRITER + 1;
 pub const MAX_READERS: u32 = WRITER - 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +28,17 @@ fn current(word: &AtomicU32) -> Result<u32, Error> {
         let value = word.load(Ordering::Acquire);
         if value == INITIALIZER {
             let _ = word.compare_exchange(INITIALIZER, 0, Ordering::AcqRel, Ordering::Acquire);
+            continue;
+        }
+        if value == SOLO_WRITER {
+            // Race the owner's unlock. If the owner won, retry instead of
+            // sleeping. If we won, its release must now wake waiters.
+            if word
+                .compare_exchange(SOLO_WRITER, WRITER, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                return Ok(WRITER);
+            }
             continue;
         }
         return if value <= WRITER {
@@ -52,6 +68,13 @@ pub fn try_read(word: &AtomicU32) -> Result<(), Error> {
 }
 
 pub fn try_write(word: &AtomicU32) -> Result<(), Error> {
+    if word.load(Ordering::Relaxed) == INITIALIZER
+        && word
+            .compare_exchange(INITIALIZER, SOLO_WRITER, Ordering::Acquire, Ordering::Relaxed)
+            .is_ok()
+    {
+        return Ok(());
+    }
     loop {
         let value = current(word)?;
         if value != 0 {
@@ -73,6 +96,7 @@ pub fn unlock(word: &AtomicU32) -> Result<bool, Error> {
         // Unlike acquisition, unlock must not lazily initialize an unused lock.
         let value = word.load(Ordering::Relaxed);
         let next = match value {
+            SOLO_WRITER => INITIALIZER,
             WRITER => 0,
             1..=MAX_READERS => value - 1,
             _ => return Err(Error::Invalid),
@@ -93,7 +117,7 @@ pub fn destroy(word: &AtomicU32) -> Result<(), Error> {
         let value = word.load(Ordering::Acquire);
         match value {
             0 | INITIALIZER => {}
-            1..=WRITER => return Err(Error::Busy(value)),
+            1..=SOLO_WRITER => return Err(Error::Busy(value)),
             _ => return Err(Error::Invalid),
         }
         if word

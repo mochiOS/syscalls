@@ -67,6 +67,9 @@ struct Node<B: Backend> {
     name: Buffer<B>,
     path: Buffer<B>,
     source: Buffer<B>,
+    // Measurement can borrow the immutable record while linking. Only
+    // offsets live in the node, never a pointer that could outlive it.
+    recorded: Option<core::ops::Range<usize>>,
     handle: u32,
     parent: usize,
     paths: Paths,
@@ -77,9 +80,18 @@ impl<B: Backend> Default for Node<B> {
             name: Buffer::default(),
             path: Buffer::default(),
             source: Buffer::default(),
+            recorded: None,
             handle: 0,
             parent: 0,
             paths: Paths::default(),
+        }
+    }
+}
+impl<B: Backend> Node<B> {
+    fn bytes<'a>(&'a self, transcript: Option<&'a [u8]>) -> Result<&'a [u8], c_int> {
+        match &self.recorded {
+            Some(range) => transcript.and_then(|t| t.get(range.clone())).ok_or(EACCES),
+            None => Ok(self.source.bytes()),
         }
     }
 }
@@ -191,11 +203,16 @@ impl<B: Backend> Dependencies<B> {
             Ok(())
         })
     }
-    fn source<'a>(&'a self, root: &'a [u8], index: usize) -> &'a [u8] {
+    fn source<'a>(
+        &'a self,
+        root: &'a [u8],
+        transcript: Option<&'a [u8]>,
+        index: usize,
+    ) -> Result<&'a [u8], c_int> {
         if index == 0 {
-            root
+            Ok(root)
         } else {
-            self.node(index - 1).source.bytes()
+            self.node(index - 1).bytes(transcript)
         }
     }
     fn search_list(
@@ -247,6 +264,7 @@ impl<B: Backend> Dependencies<B> {
         backend: &B,
         index: usize,
         root: &[u8],
+        transcript: Option<&[u8]>,
         environment: Option<&[u8]>,
         root_paths: Paths,
     ) -> Result<(), c_int> {
@@ -262,7 +280,7 @@ impl<B: Backend> Dependencies<B> {
             return self.open_path(backend, index, name);
         }
         let requester = self.node(index).parent;
-        let bytes = self.source(root, requester);
+        let bytes = self.source(root, transcript, requester)?;
         // Captured source allocations are immutable. Only the unopened node's
         // Handle changes during search; no source buffer grows here.
         let bytes = unsafe { core::slice::from_raw_parts(bytes.as_ptr(), bytes.len()) };
@@ -276,7 +294,7 @@ impl<B: Backend> Dependencies<B> {
         if paths.runpath.is_none() {
             let mut parent = requester;
             loop {
-                let bytes = self.source(root, parent);
+                let bytes = self.source(root, transcript, parent)?;
                 let bytes = unsafe { core::slice::from_raw_parts(bytes.as_ptr(), bytes.len()) };
                 let fields = if parent == 0 {
                     root_paths
@@ -324,23 +342,42 @@ impl<B: Backend> Dependencies<B> {
         }
         Err(if denied { EACCES } else { ENOENT })
     }
-    fn capture(&mut self, backend: &B, index: usize, total: &mut usize) -> Result<(), c_int> {
+    fn capture(
+        &mut self,
+        backend: &B,
+        transcript: Option<&[u8]>,
+        index: usize,
+        total: &mut usize,
+    ) -> Result<(), c_int> {
         let limit = MAX_IMAGE.checked_sub(*total).ok_or(EFBIG)?;
         let node = self.node_mut(index);
         if node.handle == 0 {
             let bytes = backend.replay_dependency(node.path.bytes())?.ok_or(EACCES)?;
-            node.source.capture_snapshot(bytes, limit)?;
+            if let Some(record) = transcript {
+                if bytes.len() > limit {
+                    return Err(EFBIG);
+                }
+                if bytes.is_empty() {
+                    return Err(ENOEXEC);
+                }
+                let start = bytes.as_ptr().addr().checked_sub(record.as_ptr().addr()).ok_or(EACCES)?;
+                let end = start.checked_add(bytes.len()).ok_or(EFBIG)?;
+                node.recorded = Some(start..end);
+            } else {
+                node.source.capture_snapshot(bytes, limit)?;
+            }
         } else {
             node.source.capture(backend, node.handle, limit)?;
         }
-        *total = total.checked_add(node.source.length).ok_or(EFBIG)?;
         let node = self.node(index);
+        let captured = node.bytes(transcript)?;
+        *total = total.checked_add(captured.len()).ok_or(EFBIG)?;
         backend.validate_captured(
             Source::Dependency {
                 needed: node.name.bytes(),
                 path: node.path.bytes(),
             },
-            node.source.bytes(),
+            captured,
         )?;
         if !self.retain_files && node.handle != 0 {
             B::critical(|| {
@@ -354,6 +391,7 @@ impl<B: Backend> Dependencies<B> {
     pub(super) fn discover(
         &mut self,
         root: &[u8],
+        transcript: Option<&[u8]>,
         backend: &B,
         variables: Environment<'_>,
         identity: mochios_posix_client::process_image::Identity,
@@ -376,12 +414,9 @@ impl<B: Backend> Dependencies<B> {
         loop {
             // Captured buffers never grow after parsing. Adding Nodes may move
             // Node records, but their independent source/name allocations stay
-            // stable. All of them remain owned by the enclosing Preparation.
-            let source = if cursor == 0 {
-                root
-            } else {
-                self.node(cursor - 1).source.bytes()
-            };
+            // stable. During measurement the borrowed record also remains
+            // immutable for this entire call.
+            let source = self.source(root, transcript, cursor)?;
             let source = unsafe { core::slice::from_raw_parts(source.as_ptr(), source.len()) };
             let image = Pie::parse_object(source).map_err(|_| ENOEXEC)?;
             if !runtime {
@@ -409,8 +444,8 @@ impl<B: Backend> Dependencies<B> {
             if cursor == self.count() {
                 break;
             }
-            self.open(backend, cursor, root, environment, root_paths)?;
-            self.capture(backend, cursor, &mut total)?;
+            self.open(backend, cursor, root, transcript, environment, root_paths)?;
+            self.capture(backend, transcript, cursor, &mut total)?;
             cursor += 1;
         }
         Ok(())
@@ -430,6 +465,7 @@ impl<B: Backend> Dependencies<B> {
         };
         let (_, objects, order) = scope_inputs(
             root,
+            None,
             nodes,
             &mut self.images,
             &mut self.objects,
@@ -443,6 +479,7 @@ impl<B: Backend> Dependencies<B> {
     pub(super) fn build(
         &mut self,
         root: &[u8],
+        transcript: Option<&[u8]>,
         output: &mut Buffer<B>,
         lifecycle: &mut Buffer<B>,
         tls: &mut Buffer<B>,
@@ -453,7 +490,7 @@ impl<B: Backend> Dependencies<B> {
         identity: mochios_posix_client::process_image::Identity,
         runtime: bool,
     ) -> Result<mochios_posix_client::process_image::Executable, c_int> {
-        self.discover(root, backend, variables, identity, runtime)?;
+        self.discover(root, transcript, backend, variables, identity, runtime)?;
         let count = self.count().checked_add(1).ok_or(ENOMEM)?;
         let mut entropy = [0u8; 8];
         backend.entropy(&mut entropy)?;
@@ -472,6 +509,7 @@ impl<B: Backend> Dependencies<B> {
         };
         let (images, objects, order) = scope_inputs(
             root,
+            transcript,
             nodes,
             &mut self.images,
             &mut self.objects,
@@ -735,6 +773,7 @@ impl<B: Backend> Dependencies<B> {
 
 fn scope_inputs<'a, B: Backend>(
     root: &'a [u8],
+    transcript: Option<&'a [u8]>,
     nodes: &'a [Node<B>],
     images_buffer: &'a mut Buffer<B>,
     objects_buffer: &'a mut Buffer<B>,
@@ -750,7 +789,7 @@ fn scope_inputs<'a, B: Backend>(
         let bytes = if index == 0 {
             root
         } else {
-            nodes[index - 1].source.bytes()
+            nodes[index - 1].bytes(transcript)?
         };
         let image = Pie::parse_object(bytes).map_err(|_| ENOEXEC)?;
         unsafe { images.add(index).write(core::mem::MaybeUninit::new(image)) };
