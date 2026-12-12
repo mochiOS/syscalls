@@ -81,7 +81,7 @@ impl<'scope, 'image> Scope<'scope, 'image> {
                     regions = regions.checked_add(1).ok_or(Error::Overflow)?;
                 }
             }
-            object.image.relocations(|target, value| {
+            object.image.runtime_relocations(|target, value| {
                 if self.indirect_fixup(index, target, value)?.is_some() {
                     fixups = fixups.checked_add(1).ok_or(Error::Overflow)?;
                 }
@@ -114,7 +114,7 @@ impl<'scope, 'image> Scope<'scope, 'image> {
 
     fn copies(&self, mut emit: impl FnMut(Fixup) -> Result<(), Error>) -> Result<(), Error> {
         let root = &self.objects[0];
-        root.image.relocations(|target, value| {
+        root.image.runtime_relocations(|target, value| {
             if let Value::Copy { index, .. } = value {
                 if let Some((provider, source, length)) = self.copy_source(index)? {
                     if length != 0 {
@@ -201,7 +201,7 @@ impl<'scope, 'image> Scope<'scope, 'image> {
                 })?;
             }
             for relative in [false, true] {
-                object.image.relocations(|target, value| {
+                object.image.runtime_relocations(|target, value| {
                     if matches!(value, Value::Indirect(_)) == relative {
                         if let Some(fixup) = self.indirect_fixup(index, target, value)? {
                             fixups[f] = fixup;

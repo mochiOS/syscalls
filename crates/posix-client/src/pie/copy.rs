@@ -5,7 +5,7 @@ use super::{Error, LOAD, Pie, Value, add, extent};
 impl Pie<'_> {
     pub(super) fn has_copies(&self) -> Result<bool, Error> {
         let mut copies = false;
-        self.relocations(|_, value| {
+        self.runtime_relocations(|_, value| {
             copies |= matches!(value, Value::Copy { .. });
             Ok(())
         })?;

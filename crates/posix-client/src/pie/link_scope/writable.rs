@@ -13,7 +13,7 @@ impl Scope<'_, '_> {
             return Ok(false);
         }
         let mut found = false;
-        self.objects[index].image.relocations(|target, value| {
+        self.objects[index].image.runtime_relocations(|target, value| {
             if segment.contains(target, value.width()) {
                 found |= match value {
                     Value::Copy { index: symbol, .. } if copies && index == 0 => self
@@ -35,7 +35,7 @@ impl Scope<'_, '_> {
     ) -> Result<(), Error> {
         let mut resolvers = false;
         for (index, object) in self.objects.iter().enumerate() {
-            object.image.relocations(|target, value| {
+            object.image.runtime_relocations(|target, value| {
                 resolvers |= self.indirect_fixup(index, target, value)?.is_some();
                 Ok(())
             })?;

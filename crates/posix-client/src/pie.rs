@@ -7,6 +7,7 @@ mod architecture;
 use architecture::{Relocation, TlsValue};
 
 mod copy;
+mod prelink;
 mod ordered;
 mod lifecycle;
 mod relro;
@@ -195,6 +196,7 @@ pub struct Pie<'a> {
     entry: u64,
     rela_offset: usize,
     rela_count: usize,
+    prelink: Option<prelink::Plan<'a>>,
     plt_offset: usize,
     plt_count: usize,
     relr_offset: usize,
@@ -256,6 +258,7 @@ impl<'a> Pie<'a> {
             entry: u64_at(bytes, 24)?,
             rela_offset: 0,
             rela_count: 0,
+            prelink: None,
             plt_offset: 0,
             plt_count: 0,
             relr_offset: 0,
@@ -617,6 +620,20 @@ impl<'a> Pie<'a> {
     /// in a LOAD that also contains relocation targets.
     fn relocations(
         &self,
+        apply: impl FnMut(u64, Value) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.visit_relocations(0, apply)
+    }
+    // Keep the full iterator for validation and relocated COPY reads.
+    fn runtime_relocations(
+        &self,
+        apply: impl FnMut(u64, Value) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.visit_relocations(self.prelink.map_or(0, |plan| plan.count), apply)
+    }
+    fn visit_relocations(
+        &self,
+        prefix: usize,
         mut apply: impl FnMut(u64, Value) -> Result<(), Error>,
     ) -> Result<(), Error> {
         let mut cursor = None;
@@ -638,7 +655,7 @@ impl<'a> Pie<'a> {
             }
         }
         for (offset, count) in [
-            (self.rela_offset, self.rela_count),
+            (self.rela_offset + 24 * prefix, self.rela_count - prefix),
             (self.plt_offset, self.plt_count),
         ] {
             for index in 0..count {
@@ -1093,7 +1110,7 @@ impl<'a> Pie<'a> {
     }
     fn materialized(&self, s: Segment) -> Result<u64, Error> {
         let mut length = s.file;
-        self.relocations(|target, value| {
+        self.runtime_relocations(|target, value| {
             if s.contains(target, value.width()) {
                 length = length.max(add(target - s.address, value.width())?);
             }
@@ -1272,7 +1289,12 @@ impl<'a> Pie<'a> {
             // Compute layout once per LOAD, rather than rescanning all fixups
             // for every individual word in a dense RELR bitmap.
             let destination = self.load_offset(j)?;
-            self.relocations(|target, value| {
+            if let Some(plan) = self.prelink {
+                let start = destination as usize;
+                let end = add(destination, s.file)? as usize;
+                plan.apply(self, s, bias, output.get_mut(start..end).ok_or(Error::Invalid)?)?;
+            }
+            self.runtime_relocations(|target, value| {
                 if s.contains(target, value.width()) {
                     let offset = add(destination, target - s.address)? as usize;
                     if deferred(target, value)? {

@@ -3,6 +3,7 @@
 use super::{Error, LOAD, PAGE, Pie, USER_END, USER_MIN, add, page};
 
 mod bundle;
+mod prelink;
 mod lifecycle;
 mod indirect;
 mod writable;
@@ -28,6 +29,7 @@ pub struct Scope<'scope, 'image> {
     objects: &'scope [Object<'scope, 'image>],
     order: &'scope [usize],
     external_lookup: Option<ExternalLookup>,
+    bindings: Option<(usize, &'scope [u16])>,
     resident: fn(&[u8]) -> bool,
 }
 impl<'scope, 'image> Scope<'scope, 'image> {
@@ -130,6 +132,7 @@ impl<'scope, 'image> Scope<'scope, 'image> {
             objects,
             order: &scratch[..length],
             external_lookup: None,
+            bindings: None,
             resident,
         };
         objects[0].image.relocations(|_, value| {
@@ -167,6 +170,9 @@ impl<'scope, 'image> Scope<'scope, 'image> {
         origin: usize,
         index: u32,
     ) -> Result<Option<(usize, super::symbols::Definition, u64)>, Error> {
+        if let Some(hit) = self.verified_binding(origin, index) {
+            return Ok(Some(hit));
+        }
         let object = self.objects.get(origin).ok_or(Error::Invalid)?;
         let table = object.image.symbols.as_ref().ok_or(Error::Unsupported)?;
         let reference = table.entry(index)?;

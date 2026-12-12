@@ -108,6 +108,7 @@ pub(super) struct Dependencies<B: Backend> {
     images: Buffer<B>,
     objects: Buffer<B>,
     order: Buffer<B>,
+    bindings: Buffer<B>,
     lifecycle_order: Buffer<B>,
     tls_templates: Buffer<B>,
     indirect_regions: Buffer<B>,
@@ -123,6 +124,7 @@ impl<B: Backend> Default for Dependencies<B> {
             images: Buffer::default(),
             objects: Buffer::default(),
             order: Buffer::default(),
+            bindings: Buffer::default(),
             lifecycle_order: Buffer::default(),
             tls_templates: Buffer::default(),
             indirect_regions: Buffer::default(),
@@ -516,7 +518,19 @@ impl<B: Backend> Dependencies<B> {
             &mut self.order,
             address,
         )?;
-        let scope = Scope::new(objects, order).map_err(|_| ENOEXEC)?;
+        let mut scope = Scope::new(objects, order).map_err(|_| ENOEXEC)?;
+        if let Some((origin, image)) = images.iter().enumerate().find(|(_, i)| i.binding_count() > 0) {
+            let count = image.binding_count();
+            if let Ok(slots) = self.bindings.slots::<u16>(count) {
+                // SAFETY: this distinct retained buffer has count aligned slots.
+                // Zero marks entries that must use ordinary lookup.
+                let owners = unsafe {
+                    core::ptr::write_bytes(slots, 0, count);
+                    core::slice::from_raw_parts_mut(slots, count)
+                };
+                scope.verify_bindings(origin, owners);
+            }
+        }
         let size = crate::loaded_objects::encoded_length(scope.objects(), b"")?;
         loaded_objects.reserve(size)?;
         let metadata = unsafe { core::slice::from_raw_parts_mut(loaded_objects.pointer, size) };
@@ -794,7 +808,10 @@ fn scope_inputs<'a, B: Backend>(
         let image = Pie::parse_object(bytes).map_err(|_| ENOEXEC)?;
         unsafe { images.add(index).write(core::mem::MaybeUninit::new(image)) };
     }
-    let images = unsafe { core::slice::from_raw_parts(images.cast::<Pie<'_>>(), count) };
+    // All slots are initialized and still exclusively owned until the
+    // immutable object views below borrow the completed image table.
+    let images = unsafe { core::slice::from_raw_parts_mut(images.cast::<Pie<'_>>(), count) };
+    Pie::prelink(images);
     let objects = objects_buffer.slots::<core::mem::MaybeUninit<Object<'_, '_>>>(count)?;
     for (index, image) in images.iter().enumerate() {
         let (bias, end) = image.placement(address).map_err(|_| ENOEXEC)?;
