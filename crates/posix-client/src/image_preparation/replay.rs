@@ -100,7 +100,11 @@ pub fn original(bytes: &[u8]) -> Result<&[u8], c_int> {
     Ok(e.bytes)
 }
 
-fn append<B: Backend>(buffer: &mut Buffer<B>, data: &[u8]) {
+// Grow without touching the unused tail. Only append advances length, after
+// initializing the entire new prefix. No mutable tail slice is ever exposed.
+type Transcript<B> = Buffer<B, false>;
+
+fn append<B: Backend>(buffer: &mut Transcript<B>, data: &[u8]) {
     assert!(buffer.length + data.len() <= buffer.capacity);
     unsafe {
         ptr::copy_nonoverlapping(data.as_ptr(), buffer.pointer.add(buffer.length), data.len());
@@ -112,7 +116,7 @@ fn append<B: Backend>(buffer: &mut Buffer<B>, data: &[u8]) {
 /// just like Preparation. Mutations run inside the underlying critical section.
 pub struct Recording<B: Backend> {
     inner: B,
-    bytes: RefCell<Buffer<B>>,
+    bytes: RefCell<Transcript<B>>,
     events: Cell<usize>,
 }
 impl<B: Backend> Recording<B> {
@@ -129,7 +133,7 @@ impl<B: Backend> Recording<B> {
         if values.iter().any(|b| b.len() > 65536 || b.contains(&0)) {
             return Err(E2BIG);
         }
-        let mut bytes = Buffer::<B>::default();
+        let mut bytes = Transcript::<B>::default();
         bytes.reserve(length)?;
         append(&mut bytes, MAGIC);
         for b in values {

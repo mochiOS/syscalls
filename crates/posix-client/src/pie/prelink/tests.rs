@@ -101,6 +101,11 @@ fn linked(hints: &[u8], interpose: bool, bias: u64) -> (Vec<u8>, usize, u16) {
     scope.verify_bindings(1, &mut owners);
     let mut bytes = vec![0; scope.bundle_length().unwrap()];
     scope.write_bundle(&mut bytes).unwrap();
+    // Reused storage must give the same image, including all padding.
+    let mut reused = vec![0xa5; bytes.len() + 13];
+    assert_eq!(scope.write_bundle(&mut reused).unwrap(), bytes.len());
+    assert_eq!(&reused[..bytes.len()], &bytes);
+    assert_eq!(&reused[bytes.len()..], &[0xa5; 13]);
     (bytes, count, owners[1])
 }
 

@@ -90,7 +90,9 @@ impl Scope<'_, '_> {
         if output.len() < layout.length {
             return Err(Error::BufferTooSmall);
         }
-        output[..layout.length].fill(0);
+        // The member writer initializes its entire range, including its own
+        // padding. Only container metadata and inter-member gaps remain.
+        output[..layout.metadata as usize].fill(0);
         output[..64].copy_from_slice(&self.objects[0].image.bytes[..64]);
         output[16..18].copy_from_slice(&2u16.to_le_bytes());
         output[24..32].copy_from_slice(&layout.entry.to_le_bytes());
@@ -121,9 +123,11 @@ impl Scope<'_, '_> {
         let mut next = 176;
         let mut member_offset = layout.metadata;
         for &index in self.order {
+            let previous_end = member_offset as usize;
             member_offset = page(member_offset)?;
             let length = self.objects[index].image.output_length()?;
             let start = usize::try_from(member_offset).map_err(|_| Error::Overflow)?;
+            output[previous_end..start].fill(0);
             let (prefix, tail) = output.split_at_mut(start);
             let member = tail.get_mut(..length).ok_or(Error::BufferTooSmall)?;
             self.write_with_deferred(index, member, deferred, copies)?;

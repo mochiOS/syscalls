@@ -108,13 +108,15 @@ pub unsafe trait Backend {
 
 const MAX_IMAGE: usize = mnu_abi::exec::MAX_CAPTURED_IMAGE_BYTES;
 
-struct Buffer<B: Backend> {
+// Only append-only transcripts can leave unused capacity uninitialized.
+// Capture and typed slots require fully initialized storage.
+struct Buffer<B: Backend, const ZERO_TAIL: bool = true> {
     pointer: *mut u8,
     length: usize,
     capacity: usize,
     backend: PhantomData<fn() -> B>,
 }
-impl<B: Backend> Default for Buffer<B> {
+impl<B: Backend, const ZERO_TAIL: bool> Default for Buffer<B, ZERO_TAIL> {
     fn default() -> Self {
         Self {
             pointer: ptr::null_mut(),
@@ -124,22 +126,13 @@ impl<B: Backend> Default for Buffer<B> {
         }
     }
 }
-impl<B: Backend> Buffer<B> {
+impl<B: Backend, const ZERO_TAIL: bool> Buffer<B, ZERO_TAIL> {
     fn bytes(&self) -> &[u8] {
         if self.length == 0 {
             &[]
         } else {
             unsafe { core::slice::from_raw_parts(self.pointer, self.length) }
         }
-    }
-    fn slots<T>(&mut self, count: usize) -> Result<*mut T, c_int> {
-        let bytes = count.checked_mul(core::mem::size_of::<T>()).ok_or(ENOMEM)?;
-        if core::mem::align_of::<T>() > 16 {
-            return Err(EINVAL);
-        }
-        self.reserve(bytes)?;
-        self.length = bytes;
-        Ok(self.pointer.cast())
     }
     fn reserve(&mut self, required: usize) -> Result<(), c_int> {
         if required <= self.capacity {
@@ -173,15 +166,27 @@ impl<B: Backend> Buffer<B> {
                 if self.length != 0 {
                     ptr::copy_nonoverlapping(self.pointer, pointer, self.length);
                 }
-                // The copied prefix is already initialized. Only the tail
-                // needs zeroing before any slice can borrow the new storage.
-                ptr::write_bytes(pointer.add(self.length), 0, capacity - self.length);
+                if ZERO_TAIL {
+                    ptr::write_bytes(pointer.add(self.length), 0, capacity - self.length);
+                }
                 B::deallocate(self.pointer);
             }
             self.pointer = pointer;
             self.capacity = capacity;
             Ok(())
         })
+    }
+}
+
+impl<B: Backend> Buffer<B> {
+    fn slots<T>(&mut self, count: usize) -> Result<*mut T, c_int> {
+        let bytes = count.checked_mul(core::mem::size_of::<T>()).ok_or(ENOMEM)?;
+        if core::mem::align_of::<T>() > 16 {
+            return Err(EINVAL);
+        }
+        self.reserve(bytes)?;
+        self.length = bytes;
+        Ok(self.pointer.cast())
     }
 
     /// Keep replay input alive independently of the borrowed transcript.
@@ -257,7 +262,7 @@ impl<B: Backend> Buffer<B> {
         }
     }
 }
-impl<B: Backend> Drop for Buffer<B> {
+impl<B: Backend, const ZERO_TAIL: bool> Drop for Buffer<B, ZERO_TAIL> {
     fn drop(&mut self) {
         B::critical(|| unsafe { B::deallocate(self.pointer) });
     }

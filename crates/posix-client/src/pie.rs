@@ -1109,6 +1109,11 @@ impl<'a> Pie<'a> {
             .fold(PAGE, |a, s| a.max(s.alignment))
     }
     fn materialized(&self, s: Segment) -> Result<u64, Error> {
+        // Parsing checked every relocation against the LOAD memory extent.
+        // Only a zero-initialized tail can grow the file-backed image.
+        if s.file == s.memory {
+            return Ok(s.file);
+        }
         let mut length = s.file;
         self.runtime_relocations(|target, value| {
             if s.contains(target, value.width()) {
@@ -1149,7 +1154,8 @@ impl<'a> Pie<'a> {
         for i in 0..self.count {
             let s = self.segment(i)?;
             if s.kind == LOAD {
-                length = add(self.load_offset(i)?, self.materialized(s)?)?;
+                let start = add(page(length)?, s.address & (PAGE - 1))?;
+                length = add(start, self.materialized(s)?)?;
             }
         }
         usize::try_from(length).map_err(|_| Error::Overflow)
@@ -1214,7 +1220,10 @@ impl<'a> Pie<'a> {
                 return Err(Error::Invalid);
             }
         }
-        output[..length].fill(0);
+        // Each LOAD overwrites its file bytes. Clear only metadata, alignment
+        // gaps and materialized zero tails before applying any relocations.
+        let mut filled = metadata as usize;
+        output[..filled].fill(0);
         output[..64].copy_from_slice(&self.bytes[..64]);
         output[16..18].copy_from_slice(&2u16.to_le_bytes());
         output[24..32].copy_from_slice(&entry.to_le_bytes());
@@ -1256,8 +1265,10 @@ impl<'a> Pie<'a> {
             if s.kind == LOAD {
                 let offset = self.load_offset(i)?;
                 let source = extent(self.bytes, s.offset, s.file)?;
-                output[offset as usize..offset as usize + source.len()]
-                    .copy_from_slice(&self.bytes[source]);
+                let start = offset as usize;
+                output[filled..start].fill(0);
+                filled = start + source.len();
+                output[start..filled].copy_from_slice(&self.bytes[source]);
                 s.offset = offset;
                 s.file = self.materialized(s)?;
                 s.alignment = PAGE;
@@ -1281,6 +1292,7 @@ impl<'a> Pie<'a> {
             s.write(output, next);
             next += 56;
         }
+        output[filled..length].fill(0);
         for j in 0..self.count {
             let s = self.segment(j)?;
             if s.kind != LOAD {
