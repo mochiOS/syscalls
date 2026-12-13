@@ -239,12 +239,45 @@ pub struct Replay<'a, B: Backend> {
     start: usize,
     environment: Environment<'a>,
 }
-/// Authenticated replay output for measurement only. There is no executable
-/// handle: the caller already has a separately prepared image.
+/// Borrowed loader output. Only the authorizing broker may publish a new
+/// read-only image from it, after checking the authenticated source graph.
 pub struct Measurement<'a> {
     pub bytes: &'a [u8],
     pub executable: Option<crate::process_image::Executable>,
     pub loaded_objects: &'a [u8],
+    pub lifecycle: &'a [u8],
+    pub tls: &'a [u8],
+    pub indirect: &'a [u8],
+}
+
+impl<B: Backend> Preparation<B> {
+    /// Link from an immutable pool owned by the broker. The backend selects
+    /// candidate slices in this pool. The normal loader checks their ranges
+    /// and calls validate_captured on each actual input, including the root.
+    pub fn measure_captured(
+        &mut self,
+        backend: &B,
+        pool: &[u8],
+        root: &[u8],
+        environment: Environment<'_>,
+        identity: crate::process_image::Identity,
+    ) -> Result<Measurement<'_>, c_int> {
+        self.begin()?;
+        self.source.capture_snapshot(root, MAX_IMAGE)?;
+        self.link(backend, Some(pool), environment, identity)?;
+        Ok(self.measurement())
+    }
+
+    fn measurement(&self) -> Measurement<'_> {
+        Measurement {
+            bytes: self.image_bytes(),
+            executable: self.executable,
+            loaded_objects: self.loaded_objects.bytes(),
+            lifecycle: self.lifecycle.bytes(),
+            tls: self.tls.bytes(),
+            indirect: self.indirect.bytes(),
+        }
+    }
 }
 
 impl<'a, B: Backend> Replay<'a, B> {
@@ -259,11 +292,7 @@ impl<'a, B: Backend> Replay<'a, B> {
         owner.source.capture_snapshot(self.root(), MAX_IMAGE)?;
         owner.link(self, Some(self.bytes), self.environment(), identity)?;
         self.finish()?;
-        Ok(Measurement {
-            bytes: owner.image_bytes(),
-            executable: owner.executable,
-            loaded_objects: owner.loaded_objects.bytes(),
-        })
+        Ok(owner.measurement())
     }
 
     /// Validate the complete bounded transcript before allocating loader images.

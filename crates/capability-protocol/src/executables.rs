@@ -90,9 +90,85 @@ pub fn decode(bytes: &[u8]) -> Result<Request<'_>, ()> {
     }
     Ok(result)
 }
+/// Link an authenticated code reference inside the execution broker.
+pub const LINK_OPCODE: u32 = u32::from_le_bytes(*b"XLK1");
+/// Fixed authorization key shared with the image replacement call.
+pub const LINK_KEY: &str = "package-executable";
+
+/// Forward only LD_LIBRARY_PATH, LD_PRELOAD and LD_AUDIT, in that order.
+/// An absent variable is distinct from an empty value.
+pub fn encode_link(values: [Option<&[u8]>; 3], out: &mut [u8]) -> Result<usize, ()> {
+    let mut end = HEADER_LEN;
+    let header = out.get_mut(..end).ok_or(())?;
+    header[..4].copy_from_slice(&LINK_OPCODE.to_le_bytes());
+    header[4..6].fill(0);
+    for (i, value) in values.into_iter().enumerate() {
+        let offset = 6 + 2 * i;
+        let mut len = u16::MAX;
+        if let Some(bytes) = value {
+            let next = end
+                .checked_add(bytes.len())
+                .filter(|n| *n <= MAX_BYTES)
+                .ok_or(())?;
+            if bytes.contains(&0) {
+                return Err(());
+            }
+            out.get_mut(end..next).ok_or(())?.copy_from_slice(bytes);
+            end = next;
+            len = bytes.len() as u16;
+        }
+        out[offset..offset + 2].copy_from_slice(&len.to_le_bytes());
+    }
+    Ok(end)
+}
+
+/// Decode a bounded request without accepting ambiguous field boundaries.
+pub fn decode_link(bytes: &[u8]) -> Result<[Option<&[u8]>; 3], ()> {
+    if !(HEADER_LEN..=MAX_BYTES).contains(&bytes.len())
+        || bytes[..4] != LINK_OPCODE.to_le_bytes()
+        || bytes[4..6] != [0; 2]
+        || bytes[HEADER_LEN..].contains(&0)
+    {
+        return Err(());
+    }
+    let mut values = [None; 3];
+    let mut tail = &bytes[HEADER_LEN..];
+    for (field, value) in bytes[6..HEADER_LEN].chunks_exact(2).zip(&mut values) {
+        let length = u16::from_le_bytes([field[0], field[1]]);
+        if length != u16::MAX {
+            let (head, rest) = tail.split_at_checked(length as usize).ok_or(())?;
+            *value = Some(head);
+            tail = rest;
+        }
+    }
+    if !tail.is_empty() {
+        return Err(());
+    }
+    Ok(values)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn link_fields_are_exact_and_bounded() {
+        let values = [Some(&b"/lib"[..]), None, Some(&b""[..])];
+        let mut bytes = [0; MAX_BYTES];
+        let n = encode_link(values, &mut bytes).unwrap();
+        assert_eq!(decode_link(&bytes[..n]).unwrap(), values);
+        for i in 0..n {
+            assert!(decode_link(&bytes[..i]).is_err());
+        }
+        bytes[n] = 1;
+        assert!(decode_link(&bytes[..n + 1]).is_err());
+        bytes[4] = 1;
+        assert!(decode_link(&bytes[..n]).is_err());
+        bytes[4] = 0;
+        bytes[n - 1] = 0;
+        assert!(decode_link(&bytes[..n]).is_err());
+        assert!(encode_link([Some(&[1; MAX_BYTES]), None, None], &mut bytes).is_err());
+        assert!(encode_link([None, None, Some(b"a\0b")], &mut bytes).is_err());
+    }
     #[test]
     fn exact_operation_shapes() {
         for (operation, a, n) in [

@@ -2,6 +2,7 @@
 use super::*;
 use mochios_capability_protocol::{executables as wire, resources};
 use mochios_posix_client::{ObjectHandles, ObjectTransport, image_preparation::Backend};
+mod linked;
 #[derive(Default)]
 pub(super) struct Reference(pub u32);
 impl Drop for Reference {
@@ -153,30 +154,7 @@ pub(super) fn replace(
             let mut inputs = exec_inputs::Inputs::new();
             inputs.capture_fd(argv, envp)?;
             with_exec_fd_snapshot(|fds| {
-                io_resources::with(
-                    || Ok(Reference::default()),
-                    |root| {
-                        request(
-                            token.0,
-                            wire::Request {
-                                operation: wire::ROOT,
-                                alias: "",
-                                name: "",
-                            },
-                            root,
-                        )?;
-                        exec_handle::replace_with_reader(
-                            Reader(token.0),
-                            true,
-                            root.0,
-                            "package-executable",
-                            b"package-executable",
-                            &inputs,
-                            fds,
-                            address_space::snapshot()?.byte_ceiling(),
-                        )
-                    },
-                )
+                linked::replace(token.0, &inputs, fds, address_space::snapshot()?.byte_ceiling())
             })
         },
     )
@@ -232,80 +210,5 @@ pub extern "C" fn mochi_executable_spawn(
     ) {
         Ok(result) => result,
         Err(error) => error,
-    }
-}
-pub(super) struct Reader(pub u32);
-// The original Runtime owns allocation, reference release and callback rules.
-// Only code acquisition changes; no pathname fallback exists in this reader.
-unsafe impl Backend for Reader {
-    fn critical<T>(operation: impl FnOnce() -> T) -> T {
-        exec_image::Runtime::critical(operation)
-    }
-    fn allocate(length: usize) -> *mut u8 {
-        exec_image::Runtime::allocate(length)
-    }
-    unsafe fn deallocate(pointer: *mut u8) {
-        unsafe { exec_image::Runtime::deallocate(pointer) }
-    }
-    fn close(handle: u32) {
-        exec_image::Runtime::close(handle)
-    }
-    fn capture_length_hint_for(&self, image: u32) -> Option<usize> {
-        // These are read-only snapshots from the executable broker. Keep
-        // streaming reads as the fallback for kernels without this query.
-        let length = syscall_errno(syscall::raw_syscall1(
-            syscall::SyscallNumber::MemoryObjectLength,
-            u64::from(image),
-        )).ok()?;
-        usize::try_from(length).ok()
-    }
-    fn read_at(&self, image: u32, out: &mut [u8], offset: usize) -> Result<usize, c_int> {
-        exec_image::Runtime.read_at(image, out, offset)
-    }
-    fn open_library(&self, path: &[u8]) -> Result<ObjectHandleAttachment<u32>, c_int> {
-        io_resources::with(
-            || Ok(Reference::default()),
-            |pending| {
-                request(
-                    self.0,
-                    wire::Request {
-                        operation: wire::LIBRARY,
-                        alias: "",
-                        name: core::str::from_utf8(path).map_err(|_| EINVAL)?,
-                    },
-                    pending,
-                )?;
-                let _delivery = defer_native_delivery();
-                Ok(ObjectHandleAttachment {
-                    handle: core::mem::replace(&mut pending.0, 0),
-                    rights: syscall::HANDLE_RIGHT_READ | syscall::HANDLE_RIGHT_TRANSFER,
-                })
-            },
-        )
-    }
-    fn validate_library(&self, _: ObjectHandleAttachment<u32>) -> Result<(), c_int> {
-        Ok(())
-    }
-    fn validate_captured(
-        &self,
-        source: mochios_posix_client::image_preparation::Source<'_>,
-        bytes: &[u8],
-    ) -> Result<(), c_int> {
-        exec_image::Runtime.validate_captured(source, bytes)
-    }
-    fn entropy(&self, out: &mut [u8]) -> Result<(), c_int> {
-        exec_image::Runtime.entropy(out)
-    }
-    fn create_image(&self, length: usize) -> Result<u32, c_int> {
-        exec_image::Runtime.create_image(length)
-    }
-    fn write_at(&self, image: u32, bytes: &[u8], offset: usize) -> Result<usize, c_int> {
-        exec_image::Runtime.write_at(image, bytes, offset)
-    }
-    fn readonly_image(&self, image: u32) -> Result<u32, c_int> {
-        exec_image::Runtime.readonly_image(image)
-    }
-    fn readonly_metadata(&self, image: u32) -> Result<u32, c_int> {
-        exec_image::Runtime.readonly_metadata(image)
     }
 }

@@ -39,6 +39,7 @@ pub mod image_preparation;
 pub mod startup_metadata;
 pub mod relocation_protection;
 pub mod process_image;
+pub mod linked_image;
 pub mod lifecycle_image;
 pub mod indirect_image;
 pub mod process_creation;
