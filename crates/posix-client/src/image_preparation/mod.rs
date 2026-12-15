@@ -389,6 +389,41 @@ fn needs_preparation_from(
     }
     Ok(false)
 }
+/// Optional caller-owned storage for a final link. The allocator must not
+/// publish the output while it is being prepared. None requests heap storage.
+pub trait LinkTarget {
+    fn allocate(&mut self, length: usize) -> Result<Option<&mut [u8]>, c_int>;
+}
+
+/// Only borrow the destination during this link. No pointer into caller-owned
+/// storage survives in Preparation, including when relocation fails.
+struct LinkBuffer<'p, 't, B: Backend> {
+    heap: &'p mut Buffer<B>,
+    target: Option<&'t mut dyn LinkTarget>,
+    supplied: Option<&'t mut [u8]>,
+}
+
+impl<B: Backend> LinkBuffer<'_, '_, B> {
+    fn reserve(&mut self, length: usize) -> Result<&mut [u8], c_int> {
+        if length > MAX_IMAGE {
+            return Err(EFBIG);
+        }
+        if let Some(target) = self.target.take() {
+            self.supplied = target.allocate(length)?;
+        }
+        if let Some(bytes) = self.supplied.as_deref_mut() {
+            if bytes.len() != length {
+                return Err(EIO);
+            }
+            return Ok(bytes);
+        }
+        self.heap.reserve_exact(length)?;
+        self.heap.length = length;
+        // SAFETY: the initialized heap buffer is exclusive for the entire link.
+        Ok(unsafe { core::slice::from_raw_parts_mut(self.heap.pointer, length) })
+    }
+}
+
 impl<B: Backend> Preparation<B> {
     fn begin(&mut self) -> Result<(), c_int> {
         if self.started {
@@ -398,13 +433,15 @@ impl<B: Backend> Preparation<B> {
         Ok(())
     }
 
-    fn link(
+    fn link<'t>(
         &mut self,
         backend: &B,
         transcript: Option<&[u8]>,
         environment: Environment<'_>,
         identity: mochios_posix_client::process_image::Identity,
-    ) -> Result<(), c_int> {
+        target: Option<&'t mut dyn LinkTarget>,
+    ) -> Result<Option<&'t [u8]>, c_int> {
+        let mut supplied = None;
         backend.validate_captured(Source::Root, self.source.bytes())?;
         // Classify only the captured bytes. A preliminary read of the mutable
         // source must not select a different loading or verification path.
@@ -435,6 +472,7 @@ impl<B: Backend> Preparation<B> {
                 })
                 .map_err(|_| ENOEXEC)?;
             let runtime = candidate.has_lifecycle_runtime().map_err(|_| ENOEXEC)?;
+            let mut destination = LinkBuffer { heap: &mut self.output, target, supplied: None };
             let length = if candidate.is_fixed()
                 || dependent
                 || candidate.has_relro().map_err(|_| ENOEXEC)?
@@ -445,7 +483,7 @@ impl<B: Backend> Preparation<B> {
                 self.executable = Some(self.dependencies.build(
                     self.source.bytes(),
                     transcript,
-                    &mut self.output,
+                    &mut destination,
                     &mut self.lifecycle,
                     &mut self.tls,
                     &mut self.indirect,
@@ -455,13 +493,12 @@ impl<B: Backend> Preparation<B> {
                     identity,
                     runtime,
                 )?);
-                self.output.length
+                destination.supplied.as_ref().map_or(destination.heap.length, |bytes| bytes.len())
             } else {
                 let pie = mochios_posix_client::pie::Pie::parse(self.source.bytes())
                     .map_err(|_| ENOEXEC)?;
                 let length = pie.output_length().map_err(|_| ENOEXEC)?;
-                self.output.reserve_exact(length)?;
-                self.output.length = length;
+                let output = destination.reserve(length)?;
                 let mut entropy = [0u8; 8];
                 backend.entropy(&mut entropy)?;
                 let alignment = pie.alignment();
@@ -474,13 +511,12 @@ impl<B: Backend> Preparation<B> {
                     .checked_add((u64::from_le_bytes(entropy) % slots) * alignment)
                     .ok_or(ENOEXEC)?;
                 self.executable = Some(pie.executable(bias).map_err(|_| ENOEXEC)?);
-                let output =
-                    unsafe { core::slice::from_raw_parts_mut(self.output.pointer, length) };
                 if pie.write(bias, output).map_err(|_| ENOEXEC)? != length {
                     return Err(EIO);
                 }
                 length
             };
+            supplied = destination.supplied.map(|bytes| &*bytes);
             length
         };
         // Fixed/native and dependency-free PIE images need inspection data
@@ -501,11 +537,11 @@ impl<B: Backend> Preparation<B> {
                 self.loaded_objects.length = size;
             }
         }
-        debug_assert_eq!(length, self.image_bytes().len());
+        debug_assert_eq!(length, supplied.unwrap_or_else(|| self.image_bytes()).len());
         // No reference to the link graph escapes. Release its captured
         // libraries before creating the image or blocking on authorization.
         B::critical(|| drop(core::mem::take(&mut self.dependencies)));
-        Ok(())
+        Ok(supplied)
     }
 
     fn publish(&mut self, backend: &B) -> Result<(), c_int> {
@@ -558,7 +594,7 @@ impl<B: Backend> Preparation<B> {
     ) -> Result<Prepared<'_>, c_int> {
         self.begin()?;
         self.source.capture(backend, image, MAX_IMAGE)?;
-        self.link(backend, None, environment, identity)?;
+        self.link(backend, None, environment, identity, None)?;
         self.publish(backend)?;
         Ok(Prepared {
             image: self.handle,

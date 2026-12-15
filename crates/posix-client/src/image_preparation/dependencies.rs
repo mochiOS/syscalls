@@ -482,7 +482,7 @@ impl<B: Backend> Dependencies<B> {
         &mut self,
         root: &[u8],
         transcript: Option<&[u8]>,
-        output: &mut Buffer<B>,
+        output: &mut super::LinkBuffer<'_, '_, B>,
         lifecycle: &mut Buffer<B>,
         tls: &mut Buffer<B>,
         indirect: &mut Buffer<B>,
@@ -667,9 +667,7 @@ impl<B: Backend> Dependencies<B> {
             tls.length = length;
         }
         let length = scope.bundle_length().map_err(|_| ENOEXEC)?;
-        output.reserve_exact(length)?;
-        output.length = length;
-        let bytes = unsafe { core::slice::from_raw_parts_mut(output.pointer, length) };
+        let bytes = output.reserve(length)?;
         let words = scope.lifecycle_scratch_len().map_err(|_| ENOEXEC)?;
         let scratch = self.lifecycle_order.slots::<usize>(words)?;
         let scratch = unsafe { core::slice::from_raw_parts_mut(scratch, words) };

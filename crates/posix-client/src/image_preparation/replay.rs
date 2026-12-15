@@ -241,8 +241,13 @@ pub struct Replay<'a, B: Backend> {
 }
 /// Borrowed loader output. Only the authorizing broker may publish a new
 /// read-only image from it, after checking the authenticated source graph.
-pub struct Measurement<'a> {
-    pub bytes: &'a [u8],
+pub type Measurement<'a> = LinkedMeasurement<'a, 'a>;
+
+/// Metadata belongs to the preparation, while the final bytes may be borrowed
+/// from a shorter-lived writable destination supplied by the broker.
+pub struct LinkedMeasurement<'a, 't> {
+    pub bytes: &'t [u8],
+    pub in_place: bool,
     pub executable: Option<crate::process_image::Executable>,
     pub loaded_objects: &'a [u8],
     pub lifecycle: &'a [u8],
@@ -264,13 +269,31 @@ impl<B: Backend> Preparation<B> {
     ) -> Result<Measurement<'_>, c_int> {
         self.begin()?;
         self.source.capture_snapshot(root, MAX_IMAGE)?;
-        self.link(backend, Some(pool), environment, identity)?;
-        Ok(self.measurement())
+        self.link(backend, Some(pool), environment, identity, None)?;
+        Ok(self.measurement(None))
     }
 
-    fn measurement(&self) -> Measurement<'_> {
-        Measurement {
-            bytes: self.image_bytes(),
+    /// Link into an optional caller-owned destination. The output borrow can
+    /// end before the metadata borrow, so the caller can unmap it after hashing.
+    pub fn measure_captured_into<'p: 't, 't>(
+        &'p mut self,
+        backend: &B,
+        pool: &[u8],
+        root: &[u8],
+        environment: Environment<'_>,
+        identity: crate::process_image::Identity,
+        target: &'t mut dyn super::LinkTarget,
+    ) -> Result<LinkedMeasurement<'p, 't>, c_int> {
+        self.begin()?;
+        self.source.capture_snapshot(root, MAX_IMAGE)?;
+        let linked = self.link(backend, Some(pool), environment, identity, Some(target))?;
+        Ok(self.measurement(linked))
+    }
+
+    fn measurement<'p: 't, 't>(&'p self, linked: Option<&'t [u8]>) -> LinkedMeasurement<'p, 't> {
+        LinkedMeasurement {
+            in_place: linked.is_some(),
+            bytes: linked.unwrap_or_else(|| self.image_bytes()),
             executable: self.executable,
             loaded_objects: self.loaded_objects.bytes(),
             lifecycle: self.lifecycle.bytes(),
@@ -290,9 +313,9 @@ impl<'a, B: Backend> Replay<'a, B> {
     ) -> Result<Measurement<'p>, c_int> {
         owner.begin()?;
         owner.source.capture_snapshot(self.root(), MAX_IMAGE)?;
-        owner.link(self, Some(self.bytes), self.environment(), identity)?;
+        owner.link(self, Some(self.bytes), self.environment(), identity, None)?;
         self.finish()?;
-        Ok(owner.measurement())
+        Ok(owner.measurement(None))
     }
 
     /// Validate the complete bounded transcript before allocating loader images.
