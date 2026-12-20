@@ -290,11 +290,27 @@ pub fn launch_application(package_id: &str) -> SysResult<u64> {
     if package_id.is_empty() || package_id.len() > protocol::MAX_BUNDLE_ID_LEN
         || !package_id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
     { return Err(invalid()); }
+    launch_request(protocol::OP_APPLICATION_LAUNCH, package_id.as_bytes())
+}
+
+pub fn refresh_control_center_card(bundle: &str, item: &str) -> SysResult<u64> {
+    if bundle.is_empty() || bundle.len() > protocol::MAX_BUNDLE_ID_LEN
+        || item.is_empty() || item.len() > protocol::MAX_CONTROL_CENTER_ITEM_ID_LEN
+        || !bundle.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+        || !item.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    { return Err(invalid()); }
+    let mut request = bundle.as_bytes().to_vec();
+    request.push(0);
+    request.extend_from_slice(item.as_bytes());
+    launch_request(protocol::OP_CONTROL_CENTER_CARD_REFRESH, &request)
+}
+
+fn launch_request(opcode: u16, payload: &[u8]) -> SysResult<u64> {
     let endpoint = service()?;
     let before = crate::execution_peer::capture_builtin(endpoint, b"org.mochios.workspace")?;
     let id = request_id();
-    let mut request = vec![0; protocol::HEADER_LEN + package_id.len()];
-    let length = protocol::encode(protocol::OP_APPLICATION_LAUNCH, id, 0, package_id.as_bytes(), &mut request)
+    let mut request = vec![0; protocol::HEADER_LEN + payload.len()];
+    let length = protocol::encode(opcode, id, 0, payload, &mut request)
         .map_err(|_| invalid())?;
     let mut reply = [0; protocol::HEADER_LEN + 24];
     let received = crate::ipc::call(endpoint, &request[..length], &mut reply)?;
