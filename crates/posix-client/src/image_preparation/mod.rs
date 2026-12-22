@@ -215,6 +215,18 @@ impl<B: Backend> Buffer<B> {
     /// Capture directly into retained storage, allowing large positioned reads
     /// without an extra scratch allocation across callback-capable I/O.
     fn capture(&mut self, backend: &B, image: u32, limit: usize) -> Result<(), c_int> {
+        // Start a bounded, hinted read at offset zero. A one-byte probe here
+        // would add a provider round trip and misalign every subsequent read.
+        // Larger hints still need evidence of data before allocation.
+        let mut hint = if self.capacity == 0 && limit != 0 {
+            backend.capture_length_hint_for(image).filter(|&n| n != 0 && n <= limit)
+        } else {
+            None
+        };
+        if let Some(size) = hint.filter(|&n| n <= 4 * 1024 * 1024) {
+            self.reserve_exact(size)?;
+            hint = None;
+        }
         loop {
             if self.length == self.capacity || self.length == limit {
                 // Probe EOF before growing a full allocation. At the byte
@@ -228,14 +240,7 @@ impl<B: Backend> Buffer<B> {
                     .checked_add(1)
                     .filter(|n| *n <= limit)
                     .ok_or(EFBIG)?;
-                let hint = if self.length == 0 {
-                    backend
-                        .capture_length_hint_for(image)
-                        .filter(|&n| n >= length && n <= limit)
-                } else {
-                    None
-                };
-                if let Some(size) = hint {
+                if let Some(size) = hint.take() {
                     self.reserve_exact(size)?;
                 } else {
                     self.reserve(length.max(PAGE_SIZE.min(limit)))?;
