@@ -3575,16 +3575,14 @@ fn apply_spawn_attributes(attributes: Option<PosixSpawnAttr>) -> Result<(), c_in
         let (_, control) = register_current_thread().ok_or(EAGAIN)?;
         service_signal_mask(control, posix_protocol::SIGNAL_MASK_SET, attributes.sa_sigmask)?;
     }
+    __mochios_spawn_mark(11);
     if flags & mochios_posix_client::spawn::SET_SIGNAL_DEFAULTS != 0 {
-        let default = SignalAction::default_action();
-        for signal in 1..=posix_protocol::SIGNAL_MAX {
-            let bit = mochios_posix_client::signal::signal_bit(signal).unwrap_or(0);
-            if attributes.sa_sigdefault & bit != 0
-                && mochios_posix_client::signal::can_change_disposition(signal)
-            {
-                if unsafe { sigaction(signal as c_int, &default, ptr::null_mut()) } != 0 {
-                    return Err(unsafe { *__errno() });
-                }
+        let mut pending = attributes.sa_sigdefault;
+        while pending != 0 {
+            let signal = pending.trailing_zeros() + 1;
+            pending &= pending - 1;
+            if mochios_posix_client::signal::can_change_disposition(signal) {
+                install_signal_action(signal, SignalAction::default_action(), ptr::null_mut(), true)?;
             }
         }
     }
@@ -7148,8 +7146,23 @@ pub unsafe extern "C" fn sigaction(
     }
     replacement.sa_mask = mochios_posix_client::signal::sanitize_mask(replacement.sa_mask);
 
+    result_with_errno(
+        install_signal_action(signal as u32, replacement, old_action, false).map(|_| 0),
+        -1,
+    )
+}
+
+// Both callers have validated the signal. Only the C entry point needs to
+// copy and validate a caller-supplied action. Spawn owns its default value.
+fn install_signal_action(
+    signal: u32,
+    replacement: SignalAction,
+    old_action: *mut SignalAction,
+    spawning: bool,
+) -> Result<(), c_int> {
+    let index = signal as usize - 1;
     let _update = SIGNAL_ACTION_UPDATE.lock();
-    let previous = SIGNAL_ACTIONS.lock()[index];
+    let previous = (!old_action.is_null()).then(|| SIGNAL_ACTIONS.lock()[index]);
     let mut options = if replacement.sa_flags & SA_NOCLDSTOP != 0 {
         posix_protocol::SIGNAL_CHILD_OPTION_NOCLDSTOP
     } else {
@@ -7161,26 +7174,22 @@ pub unsafe extern "C" fn sigaction(
     let kind = match replacement.handler {
         0 => posix_protocol::SIGNAL_DISPOSITION_DEFAULT,
         1 => posix_protocol::SIGNAL_DISPOSITION_IGNORE,
-        usize::MAX => {
-            set_errno(EINVAL);
-            return -1;
-        }
+        usize::MAX => return Err(EINVAL),
         _ => posix_protocol::SIGNAL_DISPOSITION_CAUGHT,
     };
-    if let Err(error) = posix_client()
-        .map_err(map_posix_client_error)
-        .and_then(|client| {
-            client
-                .set_signal_disposition(posix_protocol::SignalDisposition {
-                    signal: signal as u32,
-                    kind,
-                    child_options: options,
-                })
-                .map_err(map_posix_client_error)
+    let client = posix_client().map_err(map_posix_client_error)?;
+    if spawning {
+        __mochios_spawn_mark(13);
+    }
+    client
+        .set_signal_disposition(posix_protocol::SignalDisposition {
+            signal,
+            kind,
+            child_options: options,
         })
-    {
-        set_errno(error);
-        return -1;
+        .map_err(map_posix_client_error)?;
+    if spawning {
+        __mochios_spawn_mark(14);
     }
     {
         let mut actions = SIGNAL_ACTIONS.lock();
@@ -7188,13 +7197,10 @@ pub unsafe extern "C" fn sigaction(
     }
     // The service already committed. Publish the matching local handler before
     // any fallible copyout; EFAULT must not leave the two dispositions divergent.
-    if !old_action.is_null() {
-        return result_with_errno(
-            signal_memory::write_action(old_action, previous).map(|_| 0),
-            -1,
-        );
+    if let Some(previous) = previous {
+        signal_memory::write_action(old_action, previous)?;
     }
-    0
+    Ok(())
 }
 
 fn service_signal_mask(control: &ThreadControl, operation: u32, requested: u64) -> Result<u64, c_int> {
@@ -9793,11 +9799,13 @@ fn spawn_with_resources_target(
         resources
             .child_writer()
             .unwrap_or_else(|error| process_exit(error));
+        __mochios_spawn_mark(10);
         // VM capture already copied the locked FD table. Child startup
         // cleared reservations before releasing control to file actions.
         if let Err(errno_value) = apply_spawn_attributes(attributes) {
             resources.fail(errno_value);
         }
+        __mochios_spawn_mark(12);
         if let Err(errno_value) = apply_spawn_file_actions(actions) {
             resources.fail(errno_value);
         }
