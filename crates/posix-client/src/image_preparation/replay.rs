@@ -118,6 +118,8 @@ pub struct Recording<B: Backend> {
     inner: B,
     bytes: RefCell<Transcript<B>>,
     events: Cell<usize>,
+    exec_only: bool,
+    root_hint: Cell<Option<(u32, usize)>>,
 }
 impl<B: Backend> Recording<B> {
     /// Start recording one preparation, without taking ownership of its root file.
@@ -146,8 +148,24 @@ impl<B: Backend> Recording<B> {
             inner,
             bytes: RefCell::new(bytes),
             events: Cell::new(0),
+            exec_only: false,
+            root_hint: Cell::new(None),
         })
     }
+
+    /// Exec sends the retained object directly when no transformation is
+    /// needed. Only transformed images require a replay transcript.
+    pub fn for_exec(
+        inner: B,
+        environment: Environment<'_>,
+        root_hint: Option<(u32, usize)>,
+    ) -> Result<Self, c_int> {
+        let mut recorder = Self::new(inner, environment)?;
+        recorder.exec_only = true;
+        recorder.root_hint.set(root_hint);
+        Ok(recorder)
+    }
+
     /// Borrow the completed immutable transcript while its operation owner lives.
     pub fn with_bytes<T>(&self, f: impl FnOnce(&[u8]) -> T) -> T {
         f(self.bytes.borrow().bytes())
@@ -198,6 +216,11 @@ unsafe impl<B: Backend> Backend for Recording<B> {
         self.inner.read_at(h, b, at)
     }
     fn capture_length_hint_for(&self, image: u32) -> Option<usize> {
+        if let Some((handle, length)) = self.root_hint.take() {
+            if handle == image {
+                return Some(length);
+            }
+        }
         self.inner.capture_length_hint_for(image)
     }
     fn open_library(&self, p: &[u8]) -> Result<crate::ObjectHandleAttachment<u32>, c_int> {
@@ -208,6 +231,9 @@ unsafe impl<B: Backend> Backend for Recording<B> {
     }
     fn validate_captured(&self, s: Source<'_>, b: &[u8]) -> Result<(), c_int> {
         self.inner.validate_captured(s, b)?;
+        if self.exec_only && matches!(s, Source::Root) && !needs_preparation_bytes(b)? {
+            return Ok(());
+        }
         let (t, p) = source_fields(s);
         self.append(t, p, b)
     }

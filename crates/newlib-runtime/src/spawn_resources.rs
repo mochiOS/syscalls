@@ -45,7 +45,7 @@ impl Resources {
 
     pub(super) fn clone_registered(
         &mut self,
-    ) -> Result<(u64, FdTable<FdObject>, Option<u32>), c_int> {
+    ) -> Result<(u64, Option<u32>), c_int> {
         let child = &mut self.child;
         clone_registered_process_owned(
             self.startup.as_mut().ok_or(EIO)?,
@@ -161,7 +161,7 @@ pub(super) fn with(operation: impl FnOnce(&mut Resources) -> c_int) -> c_int {
 
 pub(super) fn fork() -> Result<c_int, c_int> {
     io_resources::with(Resources::for_fork, |resources| {
-        let (pid, _, process_handle) = resources.clone_registered()?;
+        let (pid, process_handle) = resources.clone_registered()?;
         resources.finish_fork(pid, process_handle)
     })
 }

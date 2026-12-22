@@ -144,6 +144,7 @@ fn replace_image(
     fds: &FdTable<FdObject>,
     ceiling: u64,
 ) -> Result<(), c_int> {
+    __mochios_spawn_mark(3);
     let credentials = mochios_posix_client::process_image::Identity::from(
         posix_client()
             .map_err(map_posix_client_error)?
@@ -151,6 +152,7 @@ fn replace_image(
             .map_err(map_posix_client_error)?,
     );
     exec_image::with_image(image, inputs, credentials, |prepared, record| {
+        __mochios_spawn_mark(4);
         with_startup(
             inputs,
             execfn,
@@ -214,12 +216,14 @@ fn replace_image(
                                 },
                             )?;
                         }
+                        __mochios_spawn_mark(6);
                         let length = attach_fd_launch_context(
                             fds,
                             startup,
                             length,
                             &authorization.updates(),
                         )?;
+                        __mochios_spawn_mark(7);
                         match syscall::image::replace_bounded(
                             prepared.image,
                             identity,
@@ -275,6 +279,7 @@ fn authorize(
     transcript: Option<usize>,
     resources: &mut ExecResources,
 ) -> Result<(), c_int> {
+    __mochios_spawn_mark(5);
     let endpoint = syscall_errno(syscall::raw_syscall2(
         syscall::SyscallNumber::FindProcessByName,
         CAPABILITY_SERVICE_NAME.as_ptr() as u64,

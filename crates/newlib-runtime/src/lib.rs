@@ -3051,7 +3051,7 @@ fn clone_registered_process_owned(
     startup: &mut CloneStartup,
     policy: &mut Option<fork_policy::Preparation>,
     mut track_child: impl FnMut(Option<(u64, bool)>),
-) -> Result<(u64, FdTable<FdObject>, Option<u32>), c_int> {
+) -> Result<(u64, Option<u32>), c_int> {
     // Finish endpoint initialization before cloning. Copying the once-cell in
     // its `initializing` state would leave the child waiting for a thread that
     // does not exist in the cloned process.
@@ -3110,7 +3110,6 @@ fn clone_registered_process_owned(
     // Handle captures include retired-but-pinned references too. Freeze their
     // bookkeeping with the FD table, and unlock the copied book in both images.
     let mut fd_borrows = fd_lease::BORROWS.lock();
-    let inherited_fds = guard.fds.clone();
     // This is only the one-shot authorization key. The native mechanism
     // binds actual identity/measurement; AT_EXECFN may contain arbitrary bytes.
     let identity = "captured-image";
@@ -3309,7 +3308,7 @@ fn clone_registered_process_owned(
         // also closes the callback-to-WaitOnAddress admission window.
         notify_thread_waiter(thread_control);
         startup.ready();
-        return Ok((0, inherited_fds, None));
+        return Ok((0, None));
     }
     let image = u32::try_from(syscall_errno(syscall::RawSyscallResult::new(image))?)
         .map_err(|_| EOVERFLOW)?;
@@ -3376,7 +3375,7 @@ fn clone_registered_process_owned(
         Ok(process_id)
     })();
     match result {
-        Ok(process_id) => Ok((process_id, inherited_fds, Some(handle))),
+        Ok(process_id) => Ok((process_id, Some(handle))),
         Err(error) => {
             let _delivery = defer_native_delivery();
             cleanup_failed_child(u64::from(handle), registration_attempted);
@@ -9769,6 +9768,12 @@ enum SpawnOutput {
     Pid(*mut c_int),
     Reference(*mut u8),
 }
+// Static clients can opt into timing without logging, allocation or IPC.
+#[unsafe(no_mangle)]
+#[linkage = "weak"]
+#[inline(never)]
+pub extern "C" fn __mochios_spawn_mark(_index: usize) {}
+
 fn spawn_with_resources_target(
     output: SpawnOutput,
     target: SpawnTarget,
@@ -9778,25 +9783,25 @@ fn spawn_with_resources_target(
     envp: *const *const c_char,
     resources: &mut spawn_resources::Resources,
 ) -> c_int {
-    let (child_pid, desired_fds, _process_handle) = match resources.clone_registered() {
+    let (child_pid, _process_handle) = match resources.clone_registered() {
         Ok(value) => value,
         Err(errno_value) => return errno_value,
     };
 
     if child_pid == 0 {
+        __mochios_spawn_mark(1);
         resources
             .child_writer()
             .unwrap_or_else(|error| process_exit(error));
-        // This child's normal FD table is authoritative for file actions and
-        // any signal-handler reentry. The snapshot holds the same inherited
-        // references; it is metadata, not a second native Handle owner.
-        state().fds = desired_fds;
+        // VM capture already copied the locked FD table. Child startup
+        // cleared reservations before releasing control to file actions.
         if let Err(errno_value) = apply_spawn_attributes(attributes) {
             resources.fail(errno_value);
         }
         if let Err(errno_value) = apply_spawn_file_actions(actions) {
             resources.fail(errno_value);
         }
+        __mochios_spawn_mark(2);
         let replacement = match target {
             SpawnTarget::Path(path) => execve_with_launch_context(path, argv, envp),
             SpawnTarget::Executable(reference) => executable::replace(reference, argv, envp),

@@ -121,11 +121,23 @@ pub(super) fn with_image(
     identity: mochios_posix_client::process_image::Identity,
     operation: impl FnOnce(shared::Prepared<'_>, &[u8]) -> Result<(), c_int>,
 ) -> Result<(), c_int> {
-    with_backend(Runtime, image, inputs, identity, operation)
+    // Query only the retained handle. The hint never decides the number of
+    // bytes read, their digest, or whether the executable may run.
+    let file = ObjectHandleAttachment {
+        handle: image,
+        rights: posix_protocol::CHECK_EXECUTABLE_RIGHTS,
+    };
+    let size = posix_client()
+        .ok()
+        .and_then(|client| client.fstat(file).ok())
+        .and_then(|stat| usize::try_from(stat.size).ok())
+        .filter(|&size| size <= 4 * 1024 * 1024);
+    with_backend(Runtime, image, size, inputs, identity, operation)
 }
 pub(super) fn with_backend<B: Backend>(
     mechanisms: B,
     image: u32,
+    size: Option<usize>,
     inputs: &exec_inputs::Inputs,
     identity: mochios_posix_client::process_image::Identity,
     operation: impl FnOnce(shared::Prepared<'_>, &[u8]) -> Result<(), c_int>,
@@ -133,13 +145,14 @@ pub(super) fn with_backend<B: Backend>(
     use shared::replay::Recording;
     io_resources::with(
         || {
-            Recording::new(
+            Recording::for_exec(
                 mechanisms,
                 Environment {
                     library_path: inputs.environment(b"LD_LIBRARY_PATH"),
                     preload: inputs.environment(b"LD_PRELOAD"),
                     audit: inputs.environment(b"LD_AUDIT"),
                 },
+                size.map(|length| (image, length)),
             )
         },
         |backend| {
