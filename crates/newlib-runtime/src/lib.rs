@@ -63,6 +63,7 @@ mod exec_image;
 mod exec_search;
 mod exec_interpreter;
 mod string_configuration;
+mod spawn_direct;
 mod spawn_output;
 mod spawn_attributes;
 mod spawn_file_actions;
@@ -9740,6 +9741,16 @@ fn spawn_with_actions(
     argv: *const *const c_char,
     envp: *const *const c_char,
 ) -> c_int {
+    let flags = attributes.map_or(0, |attr| attr.sa_flags);
+    if actions.is_empty() && flags & !mochios_posix_client::spawn::SET_SIGNAL_DEFAULTS == 0 {
+        let defaults = attributes.filter(|_| flags != 0).map_or(0, |attr| attr.sa_sigdefault);
+        match spawn_direct::try_spawn(pid, path, argv, envp, defaults) {
+            Ok(Some(result)) => return result,
+            Ok(None) => {}
+            Err(error) => return error,
+        }
+    }
+
     spawn_resources::with(|resources| {
         spawn_with_resources(pid, path, actions, attributes, argv, envp, resources)
     })

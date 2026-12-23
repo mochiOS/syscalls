@@ -331,6 +331,8 @@ pub const OP_FORK_PREPARE: u16 = 91;
 /// One token and one WAIT|SIGNAL ProcessHandle. The creator keeps the child
 /// stopped until its prepared POSIX state is installed successfully.
 pub const OP_FORK_COMMIT: u16 = 92;
+/// Same preparation and child attachment as OP_FORK_COMMIT, for a new image.
+pub const OP_SPAWN_COMMIT: u16 = 147;
 /// One token, no objects. Cancels only the authenticated sender's preparation.
 pub const OP_FORK_CANCEL: u16 = 93;
 /// Empty request, no attachments. Returns exactly one READ|MAP RAM Handle
@@ -431,6 +433,7 @@ pub const fn is_request_opcode(opcode: u16) -> bool {
             | OP_WAITED_CHILD_CPU_USAGE..=OP_SIGNAL_THREAD_FAULT
             | OP_SIGNAL_DELIVERY_ORIGIN..=OP_SOCKET_RECORD_ENDPOINT
             | OP_FORK_PREPARE..=process_domain::OP_SPAWN
+            | OP_SPAWN_COMMIT
             | OP_GROUP_LOOKUP
             | OP_TERMINAL_PROCESS_FOREGROUND
             | OP_PROCESS_HAS_TERMINAL

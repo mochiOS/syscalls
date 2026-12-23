@@ -138,7 +138,7 @@ pub(super) fn replace(
                     exec_handle::with_startup(
                         inputs,
                         wire::LINK_KEY.as_bytes(),
-                        fds,
+                        false,
                         process,
                         |startup, size| {
                             let length = attach_fd_launch_context(

@@ -18,9 +18,19 @@ impl Preparation {
     }
 
     pub(super) fn commit(&mut self, child: ObjectHandleAttachment<u32>) -> Result<(), c_int> {
-        self.client
-            .commit_fork(self.token.expect("parent-owned preparation"), child)
-            .map_err(map_posix_client_error)?;
+        let client = self.client;
+        self.commit_with(|token| {
+            client
+                .commit_fork(token, child)
+                .map_err(map_posix_client_error)
+        })
+    }
+
+    pub(super) fn commit_with(
+        &mut self,
+        commit: impl FnOnce(u64) -> Result<(), c_int>,
+    ) -> Result<(), c_int> {
+        commit(self.token.expect("parent-owned preparation"))?;
         self.token = None;
         Ok(())
     }

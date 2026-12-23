@@ -9,6 +9,9 @@ pub mod application_launch;
 pub mod signed_image;
 pub mod library_image;
 pub mod prepared_exec;
+
+/// Opaque purpose key for measured child images. Never grants authority.
+pub const SPAWN_IMAGE_KEY: &str = "spawn-image";
 pub mod native_launch;
 
 #[cfg(feature = "alloc")]

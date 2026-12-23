@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 pub(super) fn with_startup(
     inputs: &exec_inputs::Inputs,
     execfn: &[u8],
-    _fds: &FdTable<FdObject>,
+    fresh: bool,
     process: mochios_posix_client::process_image::Process<'_>,
     operation: impl FnOnce(&mut [u8], usize) -> Result<(), c_int>,
 ) -> Result<(), c_int> {
@@ -29,7 +29,7 @@ pub(super) fn with_startup(
     // The policy-page reference must also be reclaimed if a signal handler
     // abandons exec preparation rather than unwinding this Rust frame.
     io_resources::with(
-        || image_startup::Plan::new(random),
+        || image_startup::Plan::new(random, fresh),
         |plan| {
             io_resources::with(
                 || {
@@ -45,11 +45,15 @@ pub(super) fn with_startup(
                         &environment[..environment_count],
                         execfn,
                         random,
-                        &plan.auxiliary(),
+                        &plan.auxiliary()[usize::from(fresh)..],
                         process,
                         &mut startup,
                     )?;
-                    let length = metadata.attach(&mut startup, length, &plan.mappings())?;
+                    let length = metadata.attach(
+                        &mut startup,
+                        length,
+                        &plan.mappings()[usize::from(fresh)..],
+                    )?;
                     operation(&mut startup, length)
                 },
             )
@@ -108,6 +112,15 @@ pub(super) fn replace_path(
     fds: &FdTable<FdObject>,
 ) -> Result<(), c_int> {
     let ceiling = address_space::snapshot()?.byte_ceiling();
+    with_path(inputs, |image| {
+        replace_image(image, "execve", inputs.path(), inputs, fds, ceiling)
+    })
+}
+
+pub(super) fn with_path(
+    inputs: &exec_inputs::Inputs,
+    operation: impl FnOnce(u32) -> Result<(), c_int>,
+) -> Result<(), c_int> {
     let client = posix_client().map_err(map_posix_client_error)?;
     let path = inputs.path();
     io_resources::with(
@@ -132,7 +145,7 @@ pub(super) fn replace_path(
             }
             Ok(image)
         },
-        |image| replace_image(image.0, "execve", path, inputs, fds, ceiling),
+        |image| operation(image.0),
     )
 }
 
@@ -143,6 +156,31 @@ fn replace_image(
     inputs: &exec_inputs::Inputs,
     fds: &FdTable<FdObject>,
     ceiling: u64,
+) -> Result<(), c_int> {
+    with_authorized_image(
+        image,
+        identity,
+        execfn,
+        inputs,
+        false,
+        |image, startup, length, authorization| {
+            let length = attach_fd_launch_context(fds, startup, length, &authorization.updates())?;
+            __mochios_spawn_mark(7);
+            match syscall::image::replace_bounded(image, identity, &startup[..length], ceiling) {
+                Ok(never) => match never {},
+                Err(error) => Err(mochios_posix_client::image_error::errno(error.raw())),
+            }
+        },
+    )
+}
+
+pub(super) fn with_authorized_image(
+    image: u32,
+    identity: &str,
+    execfn: &[u8],
+    inputs: &exec_inputs::Inputs,
+    fresh: bool,
+    operation: impl FnOnce(u32, &mut [u8], usize, &ExecResources) -> Result<(), c_int>,
 ) -> Result<(), c_int> {
     __mochios_spawn_mark(3);
     let credentials = mochios_posix_client::process_image::Identity::from(
@@ -156,7 +194,7 @@ fn replace_image(
         with_startup(
             inputs,
             execfn,
-            fds,
+            fresh,
             mochios_posix_client::process_image::Process {
                 image: prepared.executable,
                 identity: credentials,
@@ -217,24 +255,7 @@ fn replace_image(
                             )?;
                         }
                         __mochios_spawn_mark(6);
-                        let length = attach_fd_launch_context(
-                            fds,
-                            startup,
-                            length,
-                            &authorization.updates(),
-                        )?;
-                        __mochios_spawn_mark(7);
-                        match syscall::image::replace_bounded(
-                            prepared.image,
-                            identity,
-                            &startup[..length],
-                            ceiling,
-                        ) {
-                            Ok(never) => match never {},
-                            Err(error) => {
-                                Err(mochios_posix_client::image_error::errno(error.raw()))
-                            }
-                        }
+                        operation(prepared.image, startup, length, authorization)
                     },
                 )
             },

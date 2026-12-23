@@ -56,6 +56,10 @@ pub(super) struct Actions {
     tail: *mut Node,
 }
 impl Actions {
+    pub(super) fn is_empty(&self) -> bool {
+        self.head.is_null()
+    }
+
     fn new() -> Self {
         Self {
             head: ptr::null_mut(),

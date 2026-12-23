@@ -15,12 +15,25 @@ impl Drop for UnpublishedChild {
 }
 
 pub(super) fn publish(process_id: u64, handle: u32, output: *mut c_int) -> c_int {
-    publish_impl(process_id, handle, output.cast(), false)
+    publish_impl(process_id, handle, output.cast(), Publication::Replaced)
 }
 pub(super) fn publish_reference(process_id: u64, handle: u32, output: *mut u8) -> c_int {
-    publish_impl(process_id, handle, output, true)
+    publish_impl(process_id, handle, output, Publication::Reference)
 }
-fn publish_impl(process_id: u64, handle: u32, output: *mut u8, retain: bool) -> c_int {
+
+/// ProcessCreate already loaded the measured image before its first resume.
+pub(super) fn publish_created(process_id: u64, handle: u32, output: *mut c_int) -> c_int {
+    publish_impl(process_id, handle, output.cast(), Publication::Created)
+}
+
+enum Publication {
+    Created,
+    Replaced,
+    Reference,
+}
+
+fn publish_impl(process_id: u64, handle: u32, output: *mut u8, mode: Publication) -> c_int {
+    let retain = matches!(mode, Publication::Reference);
     // The captured closure also owns rollback if scope registration fails.
     let child = UnpublishedChild(Some(handle));
     match io_resources::with(
@@ -48,7 +61,7 @@ fn publish_impl(process_id: u64, handle: u32, output: *mut u8, retain: bool) -> 
                     status.state,
                     syscall::PROCESS_STATE_RUNNING | syscall::PROCESS_STATE_EXITED
                 )
-                || status.image_revision == 0
+                || (!matches!(mode, Publication::Created) && status.image_revision == 0)
             {
                 return Err(EIO);
             }

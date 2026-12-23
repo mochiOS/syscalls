@@ -9,19 +9,20 @@ pub(super) struct Plan {
 }
 
 impl Plan {
-    pub(super) fn new(random: [u8; 16]) -> Result<Self, c_int> {
+    pub(super) fn new(random: [u8; 16], fresh: bool) -> Result<Self, c_int> {
+        // A new process obtains its own policy after registration. Never
+        // install the parent's live resource limits in a child address space.
+        let base = 0x0000_4000_0000_0000
+            + (u64::from_le_bytes(random[..8].try_into().unwrap()) & 0xffff) * 0x40000;
+        if fresh {
+            return Ok(Self { handle: 0, base });
+        }
         let handle = posix_client()
             .map_err(map_posix_client_error)?
             .resource_policy_handle()
             .map_err(map_posix_client_error)?
             .handle;
-        let plan = Self {
-            handle,
-            // A user-runtime placement preference, not a kernel convention.
-            // The prepared target must reject collisions, never replace them.
-            base: 0x0000_4000_0000_0000
-                + (u64::from_le_bytes(random[..8].try_into().unwrap()) & 0xffff) * 0x40000,
-        };
+        let plan = Self { handle, base };
         if syscall_errno(syscall::raw_syscall1(
             syscall::SyscallNumber::HandleRightsGet,
             u64::from(handle),
@@ -88,6 +89,8 @@ impl Plan {
 
 impl Drop for Plan {
     fn drop(&mut self) {
-        close_object_handle(self.handle);
+        if self.handle != 0 {
+            close_object_handle(self.handle);
+        }
     }
 }
