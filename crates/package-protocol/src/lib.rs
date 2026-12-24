@@ -26,6 +26,8 @@ pub const OP_LIST_RESULT: u16 = 0x8004;
 pub const INSTALL_POSIX_ENDPOINT_OPCODE: u32 = 0x4d50_5850;
 
 pub const PACKAGE_FLAG_BUILT_IN: u32 = 1 << 0;
+pub const PACKAGE_FLAG_AUTO_UPDATE: u32 = 1 << 2;
+pub const PACKAGE_FLAG_STORE: u32 = 1 << 3;
 pub const PACKAGE_FLAG_REMOVABLE: u32 = 1 << 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

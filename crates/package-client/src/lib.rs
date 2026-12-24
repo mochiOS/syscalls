@@ -196,6 +196,15 @@ pub fn install_standard_application(path: &str, expected: Expected<'_>) -> io::R
     mutate_inner(Request::Install(path), Some(expected), true)
 }
 
+/// Changing future update consent is itself a protected administrator action.
+pub fn set_store_updates(id: &str, enabled: bool) -> io::Result<()> {
+    transaction(if enabled { wire::Mutation::EnableUpdates } else { wire::Mutation::DisableUpdates }, id, None, None, false)
+}
+
+pub fn apply_store_update(path: &str, expected: Expected<'_>) -> io::Result<()> {
+    transaction(wire::Mutation::AutomaticUpdate, "", Some(path), Some(expected), false)
+}
+
 fn mutate_inner(
     request: Request<'_>,
     expected: Option<Expected<'_>>,
@@ -212,6 +221,11 @@ fn mutate_inner(
             ));
         }
     };
+    transaction(mutation, subject, path, expected, provisioning)
+}
+
+fn transaction(mutation: wire::Mutation, subject: &str, path: Option<&str>,
+    expected: Option<Expected<'_>>, provisioning: bool) -> io::Result<()> {
     let broker_endpoint =
         u32::try_from(p::process::find_by_name("capability.service").map_err(native)?)
             .map_err(|_| invalid())?;
@@ -244,7 +258,7 @@ fn mutate_inner(
     }
     let info = wire::decode_plan(bytes, request_id).map_err(|_| invalid())?;
     if info.mutation != mutation
-        || (mutation == wire::Mutation::Remove && info.package_id != subject)
+        || (path.is_none() && info.package_id != subject)
     {
         return Err(invalid());
     }

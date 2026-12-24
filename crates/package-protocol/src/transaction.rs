@@ -8,6 +8,9 @@ pub const PREPARE_REMOVE: u16 = 0x12;
 pub const DESCRIBE: u16 = 0x13;
 pub const COMMIT: u16 = 0x14;
 pub const CONNECT: u16 = 0x15;
+const ENABLE_UPDATES: u16 = 0x16;
+const DISABLE_UPDATES: u16 = 0x17;
+const AUTOMATIC_UPDATE: u16 = 0x18;
 pub const PLAN: u16 = 0x8013;
 pub const MAX_PLAN_BYTES: usize = 1024;
 pub const PLAN_RIGHTS: u64 = mnu_abi::HANDLE_RIGHT_DUPLICATE | mnu_abi::HANDLE_RIGHT_TRANSFER;
@@ -22,12 +25,15 @@ pub enum Mutation {
     Install = 1,
     Update = 2,
     Remove = 3,
+    EnableUpdates = 4,
+    DisableUpdates = 5,
+    AutomaticUpdate = 6,
 }
 impl Mutation {
     pub const fn capability(self) -> &'static str {
         match self {
             Self::Install => "package.install",
-            Self::Update => "package.update",
+            Self::Update | Self::EnableUpdates | Self::DisableUpdates | Self::AutomaticUpdate => "package.update",
             Self::Remove => "package.remove",
         }
     }
@@ -36,6 +42,9 @@ impl Mutation {
             Self::Install => "Install",
             Self::Update => "Update",
             Self::Remove => "Remove",
+            Self::EnableUpdates => "Allow future Stable updates from the same signer without new permissions for",
+            Self::DisableUpdates => "Stop automatic updates for",
+            Self::AutomaticUpdate => "Automatic update of",
         }
     }
 }
@@ -54,12 +63,17 @@ pub fn encode_prepare(
     let opcode = match mutation {
         Mutation::Install => PREPARE_INSTALL,
         Mutation::Update => PREPARE_UPDATE,
-        Mutation::Remove => {
+        Mutation::AutomaticUpdate => AUTOMATIC_UPDATE,
+        Mutation::Remove | Mutation::EnableUpdates | Mutation::DisableUpdates => {
             validate_package_id(package_id)?;
-            PREPARE_REMOVE
+            match mutation {
+                Mutation::EnableUpdates => ENABLE_UPDATES,
+                Mutation::DisableUpdates => DISABLE_UPDATES,
+                _ => PREPARE_REMOVE,
+            }
         }
     };
-    if mutation != Mutation::Remove && !package_id.is_empty() {
+    if !matches!(mutation, Mutation::Remove | Mutation::EnableUpdates | Mutation::DisableUpdates) && !package_id.is_empty() {
         return Err(ProtocolError::InvalidField);
     }
     encode_message(opcode, id, 0, package_id.as_bytes(), output)
@@ -75,10 +89,15 @@ pub fn decode_command(bytes: &[u8]) -> Result<(u64, Command<'_>), ProtocolError>
     let command = match message.opcode {
         PREPARE_INSTALL if message.payload.is_empty() => Command::Prepare(Mutation::Install, ""),
         PREPARE_UPDATE if message.payload.is_empty() => Command::Prepare(Mutation::Update, ""),
-        PREPARE_REMOVE => {
+        AUTOMATIC_UPDATE if message.payload.is_empty() => Command::Prepare(Mutation::AutomaticUpdate, ""),
+        PREPARE_REMOVE | ENABLE_UPDATES | DISABLE_UPDATES => {
             let id = decode_text(message.payload)?;
             validate_package_id(id)?;
-            Command::Prepare(Mutation::Remove, id)
+            Command::Prepare(match message.opcode {
+                ENABLE_UPDATES => Mutation::EnableUpdates,
+                DISABLE_UPDATES => Mutation::DisableUpdates,
+                _ => Mutation::Remove,
+            }, id)
         }
         DESCRIBE if message.payload.is_empty() => Command::Describe,
         COMMIT if message.payload.is_empty() => Command::Commit,
@@ -137,6 +156,9 @@ pub fn decode_plan(bytes: &[u8], id: u64) -> Result<Plan<'_>, ProtocolError> {
         1 => Mutation::Install,
         2 => Mutation::Update,
         3 => Mutation::Remove,
+        4 => Mutation::EnableUpdates,
+        5 => Mutation::DisableUpdates,
+        6 => Mutation::AutomaticUpdate,
         _ => return Err(ProtocolError::InvalidField),
     };
     let lengths: [usize; 4] = core::array::from_fn(|i| {
