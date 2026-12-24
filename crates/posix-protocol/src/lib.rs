@@ -269,6 +269,8 @@ pub const OP_SIGNAL_DISPOSITION: u16 = 63;
 /// Called by the installed image, never before a potentially failing exec.
 /// Empty payload; returns the SIG_IGN bitset retained across image replacement.
 pub const OP_SIGNAL_IMAGE_STARTED: u16 = 64;
+/// Append the authenticated session identity to the ignored signal mask.
+pub const IMAGE_STARTED_WITH_SESSION: u32 = 1 << 16;
 /// The thread is identified by authenticated IPC metadata, not request bytes.
 pub const OP_SIGNAL_THREAD_MASK: u16 = 65;
 /// Empty payload; delivery uses the authenticated thread's service-owned mask.

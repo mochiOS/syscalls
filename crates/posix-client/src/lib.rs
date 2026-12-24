@@ -512,6 +512,33 @@ impl<T: Transport> Client<T> {
         protocol::decode_signal_mask(&response[..length]).map_err(ClientError::Protocol)
     }
 
+    /// Read both startup values from the same authenticated image observation.
+    pub fn image_start_state(&self) -> Result<(u64, protocol::SessionInfo), ClientError<T::Error>> {
+        let mut response = [0; protocol::SIGNAL_MASK_LEN + protocol::SESSION_INFO_LEN];
+        match self.request(
+            protocol::OP_SIGNAL_IMAGE_STARTED,
+            protocol::IMAGE_STARTED_WITH_SESSION,
+            &[],
+            &mut response,
+        ) {
+            // Earlier services reject all nonzero flags with EINVAL.
+            Err(ClientError::Remote(-22)) => {
+                return Ok((self.signal_image_started()?, self.session_info()?));
+            }
+            Err(error) => return Err(error),
+            Ok(length) if length != response.len() => {
+                return Err(ClientError::Protocol(protocol::ProtocolError::InvalidLength));
+            }
+            Ok(_) => {}
+        }
+
+        let (mask, session) = response.split_at(protocol::SIGNAL_MASK_LEN);
+        Ok((
+            protocol::decode_signal_mask(mask).map_err(ClientError::Protocol)?,
+            protocol::decode_session_info(session).map_err(ClientError::Protocol)?,
+        ))
+    }
+
     /// Returns this authenticated thread's previous mask. Initialize returns
     /// the inherited/current mask, including its seed on first use.
     pub fn thread_signal_mask(&self, operation: u32, mask: u64) -> Result<u64, ClientError<T::Error>> {

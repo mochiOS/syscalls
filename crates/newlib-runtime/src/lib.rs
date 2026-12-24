@@ -4330,12 +4330,8 @@ pub unsafe extern "C" fn _start_c(initial_sp: *const usize) -> ! {
     unsafe { initialize_runtime(stack) };
     match has_posix_environment() {
         Ok(false) => {}
-        Ok(true) => match posix_client().and_then(|client| client.signal_image_started()) {
-            Ok(ignored) => {
-                let session = posix_client().and_then(|client| client.session_info())
-                    .unwrap_or_else(|error| startup_failure(
-                        b"newlib: initial POSIX identity failed: ", map_posix_client_error(error),
-                    ));
+        Ok(true) => match posix_client().and_then(|client| client.image_start_state()) {
+            Ok((ignored, session)) => {
                 if let Err(error) = auxiliary::install_identity(auxiliary::Identity {
                     real_uid: session.real_uid, effective_uid: session.effective_uid,
                     real_gid: session.real_gid, effective_gid: session.effective_gid,
