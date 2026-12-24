@@ -1304,6 +1304,20 @@ impl<T: ObjectTransport> Client<T> {
 
     /// Inspects POSIX credentials through an explicitly attached WAIT-only
     /// ProcessHandle. The service authenticates the object, not a supplied PID.
+    pub fn presentation_images(
+        &self,
+        process: ObjectHandleAttachment<T::Handle>,
+        output: &mut [u8; protocol::MAX_PRESENTATION_IMAGES * 32],
+    ) -> Result<usize, ClientError<T::Error>> {
+        let mut handles = ObjectHandles::new();
+        handles.push(process).map_err(|_| ClientError::RequestTooLarge)?;
+        let len = self.request_without_reply_handles(
+            protocol::OP_PRESENTATION_IMAGES, &[], output, &mut handles,
+        )?;
+        if len % 32 != 0 { return Err(ClientError::MismatchedResponse); }
+        Ok(len)
+    }
+
     pub fn process_session_info(
         &self,
         process: ObjectHandleAttachment<T::Handle>,

@@ -248,6 +248,9 @@ pub const OP_SIGNAL_DELIVERY_COMPLETE: u16 = 51;
 pub const OP_PROCESS_SIGNALED: u16 = 52;
 pub const OP_SIGNAL_CHILD_OPTIONS: u16 = 53;
 pub const OP_PROCESS_SPAWNED: u16 = 54;
+/// Bounded measured image chain for trusted presentation. No names or paths.
+pub const OP_PRESENTATION_IMAGES: u16 = 148;
+pub const MAX_PRESENTATION_IMAGES: usize = 8;
 pub const OP_PROCESS_SESSION_INFO: u16 = 55;
 /// Empty payload, followed by requester WAIT and child WAIT|SIGNAL objects.
 pub const OP_PROCESS_LAUNCHED: u16 = 56;

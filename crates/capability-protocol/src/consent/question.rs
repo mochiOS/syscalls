@@ -14,9 +14,22 @@ pub struct Administrator<'a> {
     pub username: &'a str,
     pub description: &'a str,
 }
+/// Presentation metadata only. Approval always identifies the original caller.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Operation {
+    #[default]
+    Authenticate = 0,
+    Install = 1,
+    Update = 2,
+    Remove = 3,
+}
 pub struct Question<'a> {
     pub offer: Prompt<'a>,
     pub administrator: Option<Administrator<'a>>,
+    pub operation: Operation,
+    pub target: Option<&'a str>,
+    pub images: &'a [u8],
 }
 impl Question<'_> {
     pub fn write_text(&self, output: &mut impl fmt::Write) -> fmt::Result {
@@ -61,19 +74,67 @@ pub fn encode(
         .copy_from_slice(administrator.description.as_bytes());
     Ok(total)
 }
+pub fn encode_presentation(
+    offer: Prompt<'_>,
+    administrator: Administrator<'_>,
+    operation: Operation,
+    target: Option<&str>,
+    images: &[u8],
+    output: &mut [u8],
+) -> Result<usize, Error> {
+    if images.len() % 32 != 0 || images.len() > 256 {
+        return Err(Error::Invalid);
+    }
+    let n = encode(offer, administrator, output)?;
+    // Keep the original IPC size budget. Labels take priority over artwork.
+    let size = images
+        .len()
+        .min(MAX_BYTES.min(output.len()).saturating_sub(n))
+        / 32
+        * 32;
+    output[8..10].copy_from_slice(&2u16.to_le_bytes());
+    if let Some(name) = target {
+        let start = administrator.description.find(name).ok_or(Error::Invalid)?;
+        output[20..22].copy_from_slice(&(start as u16).to_le_bytes());
+        output[22..24].copy_from_slice(&(name.len() as u16).to_le_bytes());
+    }
+    output[14] = operation as u8;
+    output[15] = (size / 32) as u8;
+    output[n..n + size].copy_from_slice(&images[..size]);
+    Ok(n + size)
+}
 pub fn decode(bytes: &[u8]) -> Result<Question<'_>, Error> {
     if !bytes.starts_with(&MAGIC) {
         return Ok(Question {
             offer: prompt::decode(bytes)?,
             administrator: None,
+            target: None,
+            operation: Operation::Authenticate,
+            images: &[],
         });
     }
     if bytes.len() < HEADER
         || bytes.len() > MAX_BYTES
-        || bytes[8..10] != 1u16.to_le_bytes()
-        || bytes[14..16] != [0; 2]
-        || bytes[20..24] != [0; 4]
+        || !matches!(&bytes[8..10], [1, 0] | [2, 0])
+        || (bytes[8] == 1 && bytes[14..16] != [0; 2])
+        || bytes[15] > 8
+        || (bytes[8] == 1 && bytes[20..24] != [0; 4])
     {
+        return Err(Error::Invalid);
+    }
+    let operation = match bytes[14] {
+        0 => Operation::Authenticate,
+        1 => Operation::Install,
+        2 => Operation::Update,
+        3 => Operation::Remove,
+        _ => return Err(Error::Invalid),
+    };
+    let end = bytes
+        .len()
+        .checked_sub(bytes[15] as usize * 32)
+        .ok_or(Error::Invalid)?;
+    let (bytes, images) = bytes.split_at(end);
+    if bytes.len() < HEADER {
         return Err(Error::Invalid);
     }
     let username = u16::from_le_bytes(bytes[10..12].try_into().unwrap()) as usize;
@@ -100,6 +161,16 @@ pub fn decode(bytes: &[u8]) -> Result<Question<'_>, Error> {
     }
     Ok(Question {
         offer,
+        operation,
+        images,
+        target: match (
+            u16::from_le_bytes([bytes[20], bytes[21]]) as usize,
+            u16::from_le_bytes([bytes[22], bytes[23]]) as usize,
+        ) {
+            (0, 0) => None,
+            (_, 0) => return Err(Error::Invalid),
+            (start, len) => Some(description.get(start..start + len).ok_or(Error::Invalid)?),
+        },
         administrator: Some(Administrator {
             username,
             description,
