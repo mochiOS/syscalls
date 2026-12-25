@@ -342,7 +342,7 @@ mod tests {
     }
     #[test]
     fn reference_endpoints_symmetry_turn_and_curvature() {
-        assert_eq!(SMOOTHING, 0.75);
+        assert_eq!(SMOOTHING, 0.50);
         let peak = (P - 1.0) * 2.0_f64.powf(1.0 / P - 0.5);
         assert!(peak * ARC_LENGTH.powi(2) / 8.0 <= 1.0);
         assert_eq!(sample(0), (0.0, 0.0));

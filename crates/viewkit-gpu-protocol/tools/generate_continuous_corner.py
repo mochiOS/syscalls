@@ -6,7 +6,7 @@ import subprocess
 import argparse
 
 # Interpolate the exponent from circle (2) to squircle (4).
-SMOOTHING = 0.75
+SMOOTHING = 0.50
 P = 2 + 2 * SMOOTHING
 N = 1024
 diagonal = 2 ** (-1 / P)
