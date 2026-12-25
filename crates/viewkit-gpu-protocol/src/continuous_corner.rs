@@ -1,15 +1,13 @@
 //! Shared continuous rounded-rectangle geometry (CPU, GPU, clipping and input).
 //!
-//! For FIXED arc length L, minimizing integral (kappa')^2 with zero endpoint
-//! curvature and a quarter turn gives kappa = 3*pi*s*(L-s)/L^3. This is not an
-//! optimum over unrestricted arc lengths. Radius is the straight-edge setback.
-//! Tables are integrated offline; runtime uses only polynomial evaluation and
-//! lookup. No Figma smoothing parameter, circular arcs, or per-pixel integration.
+//! Quarter superellipse with exponent 2 + 2 * SMOOTHING, sampled at equal
+//! arc lengths. Radius is the straight-edge setback. Positions and unit
+//! tangents are computed offline; rendering only needs table lookups.
 
 #[path = "continuous_corner_data.rs"]
 mod data;
 
-pub const ARC_LENGTH: f64 = 1.6525000895846302;
+pub use data::{ARC_LENGTH, SMOOTHING};
 pub type Point = (f32, f32);
 
 #[derive(Clone, Copy, Debug)]
@@ -45,11 +43,15 @@ pub fn cubic(first: usize, last: usize) -> Cubic {
     let handle = ARC_LENGTH * (last - first) as f64 / 1024.0 / 3.0;
     let mut c1 = (a[0] + handle * a[2], a[1] + handle * a[3]);
     let mut c2 = (b[0] - handle * b[2], b[1] - handle * b[3]);
-    if first == 0 {
+    if first == 0 && last == 1 {
+        c2.1 = 0.0;
+    } else if first == 0 {
         let h = b[1] / b[3];
         c2 = (b[0] - h * b[2], 0.0);
     }
-    if last == 1024 {
+    if last == 1024 && first == 1023 {
+        c1.0 = 1.0;
+    } else if last == 1024 {
         let h = (1.0 - a[0]) / a[2];
         c1 = (1.0, a[1] + h * a[3]);
     }
@@ -74,7 +76,7 @@ pub fn polygon_segments(physical_radius: f32) -> usize {
         8, 12, 16, 20, 24, 32, 40, 48, 64, 80, 96, 128, 192, 256, 384, 512, 768,
     ] {
         let step = ((1024 + n - 1) / n) as f32 / 1024.0;
-        if 0.98 * r * step * step <= 0.08 {
+        if r * step * step <= 0.08 {
             return n;
         }
     }
@@ -83,12 +85,11 @@ pub fn polygon_segments(physical_radius: f32) -> usize {
 
 /// Conservatively measured Hermite error bounds on the normalized curve.
 pub fn bezier_segments(physical_radius: f32) -> usize {
-    for (n, error) in [(8, 0.00004), (16, 0.000003), (32, 0.0000004)] {
-        if physical_radius * error < 0.025 {
-            return n;
-        }
+    if physical_radius * 0.0000012 < 0.025 {
+        32
+    } else {
+        64
     }
-    64
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -150,7 +151,7 @@ impl RoundedRect {
         if self.is_empty() {
             return;
         }
-        let n = segments.clamp(8, 64).next_power_of_two();
+        let n = segments.clamp(32, 64).next_power_of_two();
         let stride = 1024 / n;
         for corner in 0..4 {
             let mut first = 0;
@@ -282,25 +283,48 @@ fn boundary_y(x: f32) -> f32 {
 mod tests {
     use super::*;
     use std::vec::Vec;
+    const P: f64 = 2.0 + 2.0 * SMOOTHING;
+
+    // Independently invert arc length by bisection on the first octant.
     fn reference(t: f64) -> (f64, f64) {
-        let n = 1024;
-        let h = t / n as f64;
-        let mut x = 0.0;
-        let mut y = 0.0;
-        for i in 0..=n {
-            let u = i as f64 * h;
-            let theta = core::f64::consts::FRAC_PI_2 * (3.0 * u * u - 2.0 * u * u * u);
-            let weight = if i == 0 || i == n {
-                1.0
-            } else if i % 2 == 0 {
-                2.0
-            } else {
-                4.0
-            };
-            x += weight * theta.cos();
-            y += weight * theta.sin();
+        if t > 0.5 {
+            let (x, y) = reference(1.0 - t);
+            return (1.0 - y, 1.0 - x);
         }
-        (x * ARC_LENGTH * h / 3.0, y * ARC_LENGTH * h / 3.0)
+        let (mut lo, mut hi) = (0.0, 2.0_f64.powf(-1.0 / P));
+        for _ in 0..40 {
+            let x = (lo + hi) / 2.0;
+            let h = x / 64.0;
+            let length = (0..=64)
+                .map(|i| {
+                    let u = i as f64 * h;
+                    let w = match i {
+                        0 | 64 => 1.0,
+                        _ if i % 2 == 0 => 2.0,
+                        _ => 4.0,
+                    };
+                    let slope = u.powf(P - 1.0) * (1.0 - u.powf(P)).powf(1.0 / P - 1.0);
+                    w * slope.hypot(1.0)
+                })
+                .sum::<f64>()
+                * h
+                / 3.0;
+            if length < t * ARC_LENGTH {
+                lo = x;
+            } else {
+                hi = x;
+            }
+        }
+        (lo, 1.0 - (1.0 - lo.powf(P)).powf(1.0 / P))
+    }
+    fn differential(t: f64) -> (f64, f64) {
+        let (x, y) = reference(t);
+        let y = 1.0 - y;
+        let (a, b) = (x.powf(P - 1.0), y.powf(P - 1.0));
+        (
+            a.atan2(b),
+            (P - 1.0) * (x * y).powf(P - 2.0) / a.hypot(b).powi(3),
+        )
     }
     fn curvature(c: Cubic, t: f64) -> f64 {
         let axis = |a: f32, b: f32, c: f32, d: f32| {
@@ -318,6 +342,9 @@ mod tests {
     }
     #[test]
     fn reference_endpoints_symmetry_turn_and_curvature() {
+        assert_eq!(SMOOTHING, 0.75);
+        let peak = (P - 1.0) * 2.0_f64.powf(1.0 / P - 0.5);
+        assert!(peak * ARC_LENGTH.powi(2) / 8.0 <= 1.0);
         assert_eq!(sample(0), (0.0, 0.0));
         assert_eq!(sample(1024), (1.0, 1.0));
         let end = reference(1.0);
@@ -325,8 +352,8 @@ mod tests {
         let mut previous = 0.0_f64;
         for i in 0..=1024 {
             let t = i as f64 / 1024.0;
-            let theta = core::f64::consts::FRAC_PI_2 * (3.0 * t * t - 2.0 * t * t * t);
-            let k = 3.0 * core::f64::consts::PI * t * (1.0 - t) / ARC_LENGTH;
+            let theta = differential(t).0;
+            let k = differential(t).1;
             assert!(k >= 0.0);
             if i <= 512 {
                 assert!(k >= previous);
@@ -335,6 +362,7 @@ mod tests {
             }
             previous = k;
             let a = sample(i);
+            assert!(((a.0 as f64).powf(P) + (1.0 - a.1 as f64).powf(P) - 1.0).abs() < 3e-7);
             let b = sample(1024 - i);
             assert!((a.0 + b.1 - 1.0).abs() < 1.2e-7);
             assert!((a.1 + b.0 - 1.0).abs() < 1.2e-7);
@@ -350,7 +378,7 @@ mod tests {
     }
     #[test]
     fn bezier_position_tangent_and_curvature_errors() {
-        for n in [8, 16, 32, 64] {
+        for n in [32, 64] {
             let rect = RoundedRect::uniform([0.0, 0.0, 2.0, 2.0], 1.0);
             let mut curves = Vec::new();
             rect.for_each_cubic(n, |corner, c| {
@@ -378,10 +406,10 @@ mod tests {
                         } else {
                             (c.end.0 - c.control2.0, c.end.1 - c.control2.1)
                         };
-                        let theta = core::f64::consts::FRAC_PI_2 * (3.0 * t * t - 2.0 * t * t * t);
+                        let theta = differential(t).0;
                         let cross = tangent.0 as f64 * theta.sin() - tangent.1 as f64 * theta.cos();
                         assert!(cross.abs() < 2e-7, "tangent {n} {t} {cross}");
-                        let expected = 3.0 * core::f64::consts::PI * t * (1.0 - t) / ARC_LENGTH;
+                        let expected = differential(t).1;
                         // f32 endpoint coordinates magnify second differences on
                         // the tiny G2 end intervals; verify them separately below.
                         if b - a > 0.01 {
@@ -395,9 +423,7 @@ mod tests {
                 }
             }
             let bound = match n {
-                8 => 0.00004,
-                16 => 0.000003,
-                32 => 0.0000004,
+                32 => 0.0000012,
                 _ => 0.0000004,
             };
             std::println!("segments={n}, max normalized position error={worst}");
@@ -425,7 +451,7 @@ mod tests {
         for i in 1..1024 {
             let p = r.corner_point(0, sample(i));
             let t = i as f64 / 1024.0;
-            let theta = core::f64::consts::FRAC_PI_2 * (3.0 * t * t - 2.0 * t * t * t);
+            let theta = differential(t).0;
             let normal = (-theta.sin() as f32 * 0.002, theta.cos() as f32 * 0.002);
             assert!(r.contains((p.0 + normal.0, p.1 + normal.1)));
             assert!(!r.contains((p.0 - normal.0, p.1 - normal.1)));
