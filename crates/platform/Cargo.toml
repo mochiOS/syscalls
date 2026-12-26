@@ -19,3 +19,6 @@ default = ["runtime"]
 runtime = ["dep:mochi-user-runtime"]
 std = []
 mboot-wifi = ["dep:mboot-protocol"]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("mochios"))'] }
