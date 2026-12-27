@@ -36,6 +36,8 @@ pub const MANAGED: u32 = 16;
 pub const LEASE: u32 = 1;
 pub const VISIBLE: u32 = 2;
 pub const ACTIVATE: u32 = 4;
+/// One-time geometry update, never a presentation lease.
+pub const PLACE: u32 = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
@@ -235,9 +237,9 @@ impl Present {
             return None;
         }
         let flags = get(bytes, 12)?;
-        if flags & !(LEASE | VISIBLE | ACTIVATE) != 0
+        if flags != PLACE && (flags & !(LEASE | VISIBLE | ACTIVATE) != 0
             || (flags & ACTIVATE != 0 && flags & VISIBLE == 0)
-            || (flags & LEASE == 0 && flags != 0)
+            || (flags & LEASE == 0 && flags != 0))
         {
             return None;
         }
