@@ -11,6 +11,10 @@ const RESPONSE_BIT: u16 = 0x8000;
 pub enum Action {
     Lock,
     LogOut,
+    ShutDown,
+    Restart,
+    CanShutDown,
+    CanRestart,
 }
 
 impl Action {
@@ -18,6 +22,10 @@ impl Action {
         match self {
             Self::Lock => LOCK,
             Self::LogOut => LOG_OUT,
+            Self::ShutDown => 3,
+            Self::Restart => 4,
+            Self::CanShutDown => 5,
+            Self::CanRestart => 6,
         }
     }
 }
@@ -116,6 +124,10 @@ fn decode_action(opcode: u16) -> Result<Action, DecodeError> {
     match opcode {
         LOCK => Ok(Action::Lock),
         LOG_OUT => Ok(Action::LogOut),
+        3 => Ok(Action::ShutDown),
+        4 => Ok(Action::Restart),
+        5 => Ok(Action::CanShutDown),
+        6 => Ok(Action::CanRestart),
         _ => Err(DecodeError::UnknownOpcode),
     }
 }
@@ -151,6 +163,17 @@ mod tests {
         assert_eq!(decode_response(&encoded), Ok(response));
         encoded[20] = 1;
         assert_eq!(decode_response(&encoded), Err(DecodeError::InvalidReserved));
+    }
+
+    #[test]
+    fn probes_and_commits_have_distinct_opcodes() {
+        for action in [Action::ShutDown, Action::Restart, Action::CanShutDown, Action::CanRestart] {
+            let request = Request { action, session_id: 17 };
+            assert_eq!(decode_request(&encode_request(request)), Ok(request));
+            let response = Response { action, session_id: 17, status: 5 };
+            assert_eq!(decode_response(&encode_response(response)), Ok(response));
+            assert!(decode_request(&encode_response(response)[..REQUEST_LEN]).is_err());
+        }
     }
 
     #[test]

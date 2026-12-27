@@ -61,6 +61,10 @@ pub const OP_SYMLINK: u16 = 13;
 pub const OP_READLINK: u16 = 14;
 pub const OP_TRUNCATE: u16 = 15;
 pub const OP_SYNC: u16 = 16;
+/// Supervisor-only OP_SYNC. On success, offset is the monotonic deadline
+/// (milliseconds) before which no further requests will be serviced.
+pub const SYNC_QUIESCE: u32 = 1;
+pub const SYNC_QUIESCE_MS: u64 = 2_000;
 pub const OP_SETATTR: u16 = 17;
 /// Atomically resolves, optionally creates, and opens one path. Optional root
 /// and base provider-owned directory Handles are carried as IPC attachments,
