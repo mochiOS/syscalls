@@ -4,6 +4,7 @@
 extern crate std;
 
 mod arch;
+pub mod debug_output;
 pub mod execution;
 pub mod thread_local;
 pub mod memory;

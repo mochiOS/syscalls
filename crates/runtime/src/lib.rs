@@ -228,24 +228,7 @@ pub fn process_exit(code: u64) -> ! {
 }
 
 pub fn write_all(fd: u64, bytes: &[u8]) -> syscall::SysResult<()> {
-    if fd != 1 && fd != 2 {
-        return Err(syscall::SysError::from(
-            syscall::NativeError::InvalidArgument.into_raw(),
-        ));
-    }
-    if !bytes.is_empty() {
-        let wrote = syscall::call2(
-            syscall::SyscallNumber::DebugWrite,
-            bytes.as_ptr() as u64,
-            bytes.len() as u64,
-        )?;
-        if wrote != bytes.len() as u64 {
-            return Err(syscall::SysError::from(
-                syscall::NativeError::BackingFailure.into_raw(),
-            ));
-        }
-    }
-    Ok(())
+    syscall::debug_output::write_all(fd, bytes)
 }
 
 pub fn stdout_write(bytes: &[u8]) -> syscall::SysResult<()> {
