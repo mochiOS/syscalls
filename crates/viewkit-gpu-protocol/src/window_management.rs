@@ -1,6 +1,10 @@
 //! Privileged window-manager messages. These describe window geometry, never
 //! application identities, shell modes or permission to access other surfaces.
 
+/// Optional dispatch liveness. Only a registered surface owner can acknowledge.
+pub const WATCH_FOCUS: u32 = 128;
+pub const DISPATCH_READY: u32 = 129;
+pub const EVENT_DISPATCH: u32 = 0x5049_4e47;
 pub const SNAPSHOT: u32 = 112;
 pub const PRESENT: u32 = 113;
 pub const CLOSE: u32 = 114;
