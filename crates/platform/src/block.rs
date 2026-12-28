@@ -17,6 +17,7 @@ pub const ORIGIN: u64 = 8;
 pub const DIRECTORY_EPOCH: u64 = 9;
 pub const DIRECTORY_SUBMIT: u64 = 10;
 pub const DIRECTORY_REPLY_LIMIT: usize = 60;
+pub const DIRECTORY_REFERENCE_REPLY_LIMIT: usize = 78;
 pub const DIRECTORY_FRAME_LIMIT: usize = 512;
 pub const INFO: u64 = 1;
 pub const READ: u64 = 2;
@@ -128,7 +129,8 @@ impl Device {
 
     /// 位置を受け取らず、申請した起動世代とフレームをそのまま仲介する。
     pub fn submit_directory(&self, epoch: u64, frame: &mut [u8]) -> Result<usize, Failure> {
-        self.directory_exchange(epoch, frame, DIRECTORY_REPLY_LIMIT)
+        let limit = frame.len().min(DIRECTORY_REFERENCE_REPLY_LIMIT);
+        self.directory_exchange(epoch, frame, limit)
     }
 
     /// 読み取り要求に限り、確定結果の後ろに一回分の内容を受け取る。
