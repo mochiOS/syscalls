@@ -20,6 +20,9 @@ pub struct PackageBinary {
     pub api_version: Option<u32>,
     pub match_bus: Option<String>,
     pub match_class: Option<String>,
+    pub match_protocol: Option<String>,
+    pub match_protocol_major: Option<u32>,
+    pub provides: Vec<String>,
     pub match_vendor_id: Option<String>,
     pub match_device_id: Option<String>,
 }

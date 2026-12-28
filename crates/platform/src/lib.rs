@@ -7,6 +7,9 @@ pub mod pci;
 pub mod mboot_wifi;
 pub mod session_control;
 pub mod diagnostic;
+pub mod domain;
+pub mod plugkit;
+pub mod block;
 pub mod memory_object;
 mod handle_result;
 pub mod workspace;
@@ -1678,52 +1681,7 @@ pub mod memory {
     }
 }
 
-pub mod storage {
-    use super::syscall::{self, SysResult};
-
-    pub use mnu_abi::{
-        STORAGE_CONTROL_CREATE_PARTITION, STORAGE_CONTROL_DELETE_PARTITION,
-        STORAGE_CONTROL_INSPECT, STORAGE_CONTROL_INSTALL_PARTITION, STORAGE_CONTROL_LIST_DEVICE,
-        STORAGE_CONTROL_OPEN_REGION, STORAGE_CONTROL_CLOSE_REGION, STORAGE_QUERY_DEVICE_IDENTITY,
-        STORAGE_QUERY_DISK, STORAGE_QUERY_PARTITION_GUIDS, STORAGE_QUERY_PARTITION_RANGE,
-        STORAGE_STATUS_END, STORAGE_STATUS_OK,
-    };
-    pub use mnu_abi::{StorageControlRequest, StorageControlResponse};
-
-    pub fn control(request: StorageControlRequest) -> SysResult<StorageControlResponse> {
-        let mut response = StorageControlResponse::default();
-        syscall::call2(
-            syscall::SyscallNumber::StorageControl,
-            (&request as *const StorageControlRequest) as u64,
-            (&mut response as *mut StorageControlResponse) as u64,
-        )?;
-        Ok(response)
-    }
-
-    pub fn block_read(disk_id: u32, lba: u64, destination: &mut [u8]) -> SysResult<u64> {
-        syscall::call4(
-            syscall::SyscallNumber::BlockRead,
-            u64::from(disk_id),
-            lba,
-            destination.as_mut_ptr() as u64,
-            destination.len() as u64,
-        )
-    }
-
-    pub fn block_write(disk_id: u32, lba: u64, source: &[u8]) -> SysResult<u64> {
-        syscall::call4(
-            syscall::SyscallNumber::BlockWrite,
-            u64::from(disk_id),
-            lba,
-            source.as_ptr() as u64,
-            source.len() as u64,
-        )
-    }
-
-    pub fn block_flush(disk_id: u32) -> SysResult<u64> {
-        syscall::call1(syscall::SyscallNumber::BlockFlush, u64::from(disk_id))
-    }
-}
+pub mod storage;
 
 pub mod boot {
     use super::syscall::{self, SysResult};

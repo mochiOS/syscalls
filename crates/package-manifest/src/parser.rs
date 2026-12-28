@@ -142,6 +142,12 @@ pub(super) fn manifest(root: &Table) -> Option<(PackageManifest, Option<String>,
             },
             match_bus: optional_string(table, "match_bus")?,
             match_class: optional_string(table, "match_class")?,
+            match_protocol: optional_string(table, "match_protocol")?,
+            match_protocol_major: match table.get("match_protocol_major") {
+                None => None,
+                Some(value) => Some(u32::try_from(number(value)?).ok()?),
+            },
+            provides: strings(table, "provides", MAX_REQUIREMENTS)?,
             match_vendor_id: optional_string(table, "match_vendor_id")?,
             match_device_id: optional_string(table, "match_device_id")?,
         });

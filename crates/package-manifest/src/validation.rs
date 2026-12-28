@@ -62,7 +62,7 @@ pub(crate) fn validate(
     }
 
     for binary in &package.binaries {
-        if binary.path.is_empty() {
+        if binary.path.is_empty() || !valid_protocol(binary) {
             return None;
         }
     }
@@ -208,4 +208,23 @@ fn is_valid_writable_linux_path(path: &str) -> bool {
         && !path.starts_with("/usr/bin/")
         && !path.starts_with("/usr/lib/")
         && !path.starts_with("/mochios")
+}
+
+fn valid_protocol(binary: &PackageBinary) -> bool {
+    if binary.match_bus.as_deref() != Some("domain") {
+        return binary.match_protocol.is_none()
+            && binary.match_protocol_major.is_none()
+            && binary.provides.is_empty();
+    }
+    let name = |value: &str| value.len() <= 127 && is_valid_package_id(value);
+    binary.kind.as_deref() == Some("driver")
+        && binary.api_version == Some(2)
+        && binary.driver_class.as_deref().is_some_and(name)
+        && binary.match_class.as_deref().is_some_and(name)
+        && binary.match_protocol.as_deref().is_some_and(name)
+        && binary.match_protocol_major.is_some_and(|major| major != 0)
+        && !binary.provides.is_empty()
+        && binary.provides.iter().enumerate().all(|(i, item)| {
+            name(item) && !binary.provides[..i].contains(item)
+        })
 }
