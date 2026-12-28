@@ -131,7 +131,7 @@ pub(super) fn with_image(
         .ok()
         .and_then(|client| client.fstat(file).ok())
         .and_then(|stat| usize::try_from(stat.size).ok())
-        .filter(|&size| size <= 4 * 1024 * 1024);
+        .filter(|&size| size <= mnu_abi::exec::MAX_CAPTURED_IMAGE_BYTES);
     with_backend(Runtime, image, size, inputs, identity, operation)
 }
 pub(super) fn with_backend<B: Backend>(
