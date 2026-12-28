@@ -140,7 +140,7 @@ pub fn run_case(cases: &[Case], id: &str) -> i32 {
     }
 }
 
-/// A read-only mount cannot hold the normal temporary log. Drain both
+/// A read-only mount or a stale log may prevent exclusive creation. Drain both
 /// streams through one bounded pipe and retain the same child deadline.
 fn isolated_streamed(executable: &std::path::Path, case: &Case) -> TestResult {
     use std::io::Read;
@@ -213,7 +213,9 @@ fn isolated(executable: &std::path::Path, case: &Case) -> TestResult {
     }
     let mut output = match options.open(&path) {
         Ok(file) => file,
-        Err(e) if e.kind() == io::ErrorKind::ReadOnlyFilesystem => {
+        // PID reuse after a power cut can leave the same case log behind.
+        // Never reopen, truncate or unlink a file we did not create.
+        Err(e) if matches!(e.kind(), io::ErrorKind::ReadOnlyFilesystem | io::ErrorKind::AlreadyExists) => {
             return isolated_streamed(executable, case);
         }
         Err(e) => return Err(format!("cannot create case log: {e}")),
@@ -355,6 +357,13 @@ mod tests {
             timeout_seconds: 1,
             run: || Ok(()),
         };
+        let stale = std::env::temp_dir().join(format!(
+            "mochios-test-{}-fail.log", std::process::id()
+        ));
+        std::fs::File::create_new(&stale).unwrap().write_all(b"previous boot").unwrap();
+        assert!(isolated(&program, &case("fail")).unwrap_err().contains("failure-detail"));
+        assert_eq!(std::fs::read(&stale).unwrap(), b"previous boot");
+        std::fs::remove_file(stale).unwrap();
         for execute in [isolated, isolated_streamed] {
             assert!(execute(&program, &case("pass")).is_ok());
             assert!(
