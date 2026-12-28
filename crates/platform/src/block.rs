@@ -128,11 +128,21 @@ impl Device {
 
     /// 位置を受け取らず、申請した起動世代とフレームをそのまま仲介する。
     pub fn submit_directory(&self, epoch: u64, frame: &mut [u8]) -> Result<usize, Failure> {
+        self.directory_exchange(epoch, frame, DIRECTORY_REPLY_LIMIT)
+    }
+
+    /// 読み取り要求に限り、確定結果の後ろに一回分の内容を受け取る。
+    pub fn submit_file(&self, epoch: u64, frame: &mut [u8; DIRECTORY_FRAME_LIMIT]) -> Result<usize, Failure> {
+        let extra = if frame.starts_with(b"FIO\x02") { 256 } else { 0 };
+        self.directory_exchange(epoch, frame, DIRECTORY_REPLY_LIMIT + extra)
+    }
+
+    fn directory_exchange(&self, epoch: u64, frame: &mut [u8], limit: usize) -> Result<usize, Failure> {
         if !self.region.permits(DIRECTORY_SUBMIT, epoch, frame.len()) {
             return Err(Failure::Invalid);
         }
         let size = self.connection.exchange(DIRECTORY_SUBMIT, epoch, frame)?;
-        if size == 0 || size > DIRECTORY_REPLY_LIMIT as u64 {
+        if size == 0 || size > limit as u64 {
             return Err(Failure::Unknown);
         }
         Ok(size as usize)
