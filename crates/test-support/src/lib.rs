@@ -140,6 +140,57 @@ pub fn run_case(cases: &[Case], id: &str) -> i32 {
     }
 }
 
+/// A read-only mount cannot hold the normal temporary log. Drain both
+/// streams through one bounded pipe and retain the same child deadline.
+fn isolated_streamed(executable: &std::path::Path, case: &Case) -> TestResult {
+    use std::io::Read;
+    use std::sync::mpsc;
+    let (reader, writer) = io::pipe().map_err(|e| format!("cannot open case pipe: {e}"))?;
+    let stderr = writer.try_clone().map_err(|e| e.to_string())?;
+    let (send, receive) = mpsc::sync_channel(1);
+    let _reader = thread::Builder::new().spawn(move || {
+        let mut log = Vec::new();
+        let read = reader.take(65537).read_to_end(&mut log);
+        let _ = send.send(read.map(|_| log));
+    }).map_err(|e| format!("cannot start log reader: {e}"))?;
+    let mut child = Command::new(executable)
+        .args(["--case", case.id])
+        .stdin(Stdio::null())
+        .stdout(writer)
+        .stderr(stderr)
+        .spawn()
+        .map_err(|e| format!("cannot start case: {e}"))?;
+    let deadline = Instant::now() + Duration::from_secs(case.timeout_seconds);
+    let result = (|| {
+        let log = receive.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|e| match e {
+                mpsc::RecvTimeoutError::Timeout => "case timed out".to_owned(),
+                mpsc::RecvTimeoutError::Disconnected => "case log reader stopped".to_owned(),
+            })?.map_err(|e| format!("cannot read case log: {e}"))?;
+        if log.len() > 65536 {
+            return Err("case log exceeded its limit".into());
+        }
+        loop {
+            if let Some(status) = child.try_wait().map_err(|e| format!("cannot observe child: {e}"))? {
+                return if status.success() {
+                    Ok(())
+                } else {
+                    Err(format!("child exited {status}: {}", String::from_utf8_lossy(&log[..log.len().min(4096)])))
+                };
+            }
+            if Instant::now() >= deadline {
+                return Err("case timed out".into());
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    })();
+    if result.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    result
+}
+
 fn isolated(executable: &std::path::Path, case: &Case) -> TestResult {
     use std::io::{Read, Seek, SeekFrom};
     struct Log(std::path::PathBuf);
@@ -160,9 +211,13 @@ fn isolated(executable: &std::path::Path, case: &Case) -> TestResult {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut output = options
-        .open(&path)
-        .map_err(|e| format!("cannot create case log: {e}"))?;
+    let mut output = match options.open(&path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::ReadOnlyFilesystem => {
+            return isolated_streamed(executable, case);
+        }
+        Err(e) => return Err(format!("cannot create case log: {e}")),
+    };
     let _owned_log = Log(path);
     let mut child = Command::new(executable)
         .args(["--case", case.id])
@@ -300,23 +355,25 @@ mod tests {
             timeout_seconds: 1,
             run: || Ok(()),
         };
-        assert!(isolated(&program, &case("pass")).is_ok());
-        assert!(
-            isolated(&program, &case("overflow"))
-                .unwrap_err()
-                .contains("log exceeded")
-        );
-        assert!(
-            isolated(&program, &case("fail"))
-                .unwrap_err()
-                .contains("failure-detail")
-        );
-        let start = Instant::now();
-        assert_eq!(
-            isolated(&program, &case("hang")).unwrap_err(),
-            "case timed out"
-        );
-        assert!(start.elapsed() < Duration::from_secs(3));
+        for execute in [isolated, isolated_streamed] {
+            assert!(execute(&program, &case("pass")).is_ok());
+            assert!(
+                execute(&program, &case("overflow"))
+                    .unwrap_err()
+                    .contains("log exceeded")
+            );
+            assert!(
+                execute(&program, &case("fail"))
+                    .unwrap_err()
+                    .contains("failure-detail")
+            );
+            let start = Instant::now();
+            assert_eq!(
+                execute(&program, &case("hang")).unwrap_err(),
+                "case timed out"
+            );
+            assert!(start.elapsed() < Duration::from_secs(3));
+        }
         std::fs::remove_dir_all(path).unwrap();
     }
 }
