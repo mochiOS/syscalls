@@ -1,6 +1,51 @@
 //! Read-only, paginated observations of storage owned by filesystem.service.
 //! Dispatch requires a READ Handle to the namespace root, not an inline object ID.
 pub const GET: u64 = u64::from_le_bytes(*b"MFS1INVT");
+/// The inventory generation and stable volume ID, returning one reason byte for a
+/// mounted read-only volume. GET remains byte-for-byte compatible.
+pub const READ_ONLY_REASON: u64 = u64::from_le_bytes(*b"MFS1ROFS");
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ReadOnlyReason {
+    Policy = 1,
+    Unclean = 2,
+    Errors = 3,
+    Recovery = 4,
+    Unsupported = 5,
+    SyncUnavailable = 6,
+}
+impl ReadOnlyReason {
+    pub fn decode(value: u8) -> Option<Self> {
+        Some(match value {
+            1 => Self::Policy,
+            2 => Self::Unclean,
+            3 => Self::Errors,
+            4 => Self::Recovery,
+            5 => Self::Unsupported,
+            6 => Self::SyncUnavailable,
+            _ => return None,
+        })
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReasonRequest {
+    pub generation: u64,
+    pub volume: u64,
+}
+impl ReasonRequest {
+    pub fn encode(self) -> [u8; 16] {
+        let mut bytes = [0; 16];
+        bytes[..8].copy_from_slice(&self.generation.to_le_bytes());
+        bytes[8..].copy_from_slice(&self.volume.to_le_bytes());
+        bytes
+    }
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        let bytes: &[u8; 16] = bytes.try_into().ok()?;
+        let generation = u64::from_le_bytes(bytes[..8].try_into().ok()?);
+        let volume = u64::from_le_bytes(bytes[8..].try_into().ok()?);
+        (generation != 0 && volume != 0).then_some(Self { generation, volume })
+    }
+}
 pub const RECORD_LEN: usize = 320;
 pub const MAX_RECORDS: usize = 4096;
 pub const DISK: u8 = 1;
