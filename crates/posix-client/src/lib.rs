@@ -3,6 +3,22 @@
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use mochios_posix_protocol as protocol;
+pub use mochios_filesystem_protocol::rename_guard::{RenameGuard, Revision as FileRevision};
+
+/// Convert a regular file stat into the same scoped identity used by the filesystem.
+pub fn file_revision(status: protocol::FileStatus) -> Option<FileRevision> {
+    if status.mode & 0o170000 != 0o100000 {
+        return None;
+    }
+    let volume = u32::try_from(status.device).ok()?;
+    let inode = u32::try_from(status.inode).ok()?;
+    Some(FileRevision {
+        node_id: (u64::from(volume) << 32) | u64::from(inode),
+        size: status.size.try_into().ok()?,
+        modified: (status.modification_time_seconds, status.modification_time_nanoseconds.try_into().ok()?),
+        changed: (status.change_time_seconds, status.change_time_nanoseconds.try_into().ok()?),
+    })
+}
 
 pub mod configuration;
 pub mod system_identity;
@@ -1755,19 +1771,37 @@ impl<T: ObjectTransport> Client<T> {
         flags: u32,
         path: impl AsRef<[u8]>,
     ) -> Result<(), ClientError<T::Error>> {
+        self.unlink_at_checked(base, flags, path, None)
+    }
+
+    /// Remove a staging name only while it still identifies the retained file.
+    pub fn unlink_at_checked(
+        &self,
+        base: StatAtBase<T::Handle>,
+        flags: u32,
+        path: impl AsRef<[u8]>,
+        node: Option<u64>,
+    ) -> Result<(), ClientError<T::Error>> {
         let (base, directory) = match base {
             StatAtBase::ProcessRoot => (protocol::OpenBase::ProcessRoot, None),
             StatAtBase::ProcessCwd => (protocol::OpenBase::ProcessCwd, None),
             StatAtBase::Directory(handle) => (protocol::OpenBase::AttachedDirectory, Some(handle)),
         };
-        let mut payload = [0u8; protocol::STAT_AT_HEADER_LEN + protocol::MAX_PATH_LEN];
-        let payload_len = protocol::encode_stat_at(
+        let mut payload = [0u8; protocol::UNLINK_NODE_LEN + protocol::STAT_AT_HEADER_LEN + protocol::MAX_PATH_LEN];
+        let prefix = if let Some(node) = node {
+            payload[..4].copy_from_slice(&protocol::UNLINK_NODE_TAG);
+            payload[4..protocol::UNLINK_NODE_LEN].copy_from_slice(&node.to_le_bytes());
+            protocol::UNLINK_NODE_LEN
+        } else {
+            0
+        };
+        let payload_len = prefix + protocol::encode_stat_at(
             protocol::StatAtRequest {
                 base,
                 flags,
                 path: path.as_ref(),
             },
-            &mut payload,
+            &mut payload[prefix..],
         )
         .map_err(ClientError::Protocol)?;
         let mut handles = ObjectHandles::new();
@@ -1792,6 +1826,21 @@ impl<T: ObjectTransport> Client<T> {
         new_base: StatAtBase<T::Handle>,
         new_path: impl AsRef<[u8]>,
     ) -> Result<(), ClientError<T::Error>> {
+        self.rename_at_checked(old_base, old_path, new_base, new_path, None).map(|_| ())
+    }
+
+    /// Apply optional revision checks in the same filesystem operation as rename.
+    /// The returned revision is captured before the next filesystem mutation.
+    /// A guard consumes RenameGuard::LEN bytes of the combined path budget;
+    /// prefer directory handles and basenames. Oversized requests fail closed.
+    pub fn rename_at_checked(
+        &self,
+        old_base: StatAtBase<T::Handle>,
+        old_path: impl AsRef<[u8]>,
+        new_base: StatAtBase<T::Handle>,
+        new_path: impl AsRef<[u8]>,
+        guard: Option<RenameGuard>,
+    ) -> Result<Option<FileRevision>, ClientError<T::Error>> {
         fn split_base<H: Copy>(
             base: StatAtBase<H>,
         ) -> (protocol::OpenBase, Option<ObjectHandleAttachment<H>>) {
@@ -1806,14 +1855,20 @@ impl<T: ObjectTransport> Client<T> {
         let (old_base, old_directory) = split_base(old_base);
         let (new_base, new_directory) = split_base(new_base);
         let mut payload = [0u8; protocol::RENAME_AT_HEADER_LEN + protocol::MAX_PATH_LEN * 2];
-        let payload_len = protocol::encode_rename_at(
+        let prefix = if let Some(guard) = guard {
+            payload[..RenameGuard::LEN].copy_from_slice(&guard.encode());
+            RenameGuard::LEN
+        } else {
+            0
+        };
+        let payload_len = prefix + protocol::encode_rename_at(
             protocol::RenameAtRequest {
                 old_base,
                 new_base,
                 old_path: old_path.as_ref(),
                 new_path: new_path.as_ref(),
             },
-            &mut payload,
+            &mut payload[prefix..],
         )
         .map_err(ClientError::Protocol)?;
         let mut handles = ObjectHandles::new();
@@ -1822,13 +1877,25 @@ impl<T: ObjectTransport> Client<T> {
                 .push(directory)
                 .map_err(|_| ClientError::RequestTooLarge)?;
         }
-        self.request_without_reply_handles(
+        let mut response = [0; protocol::FILE_STATUS_LEN];
+        let len = self.request_without_reply_handles(
             protocol::OP_RENAME_AT,
             &payload[..payload_len],
-            &mut [],
+            &mut response,
             &mut handles,
         )?;
-        Ok(())
+        if let Some(guard) = guard {
+            let status = protocol::decode_file_status(&response[..len]).map_err(ClientError::Protocol)?;
+            let revision = file_revision(status).ok_or(ClientError::MismatchedResponse)?;
+            if revision.node_id != guard.source.node_id {
+                return Err(ClientError::MismatchedResponse);
+            }
+            Ok(Some(revision))
+        } else if len == 0 {
+            Ok(None)
+        } else {
+            Err(ClientError::MismatchedResponse)
+        }
     }
 
     pub fn link_at(

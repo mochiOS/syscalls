@@ -595,6 +595,10 @@ pub const OPEN_AT_HEADER_LEN: usize = 16;
 pub const STAT_AT_HEADER_LEN: usize = 12;
 pub const ACCESS_AT_HEADER_LEN: usize = 16;
 pub const RENAME_AT_HEADER_LEN: usize = 16;
+/// Optional unlink precondition followed by a normal stat-at request.
+/// The reserved first byte cannot be decoded as an ordinary OpenBase.
+pub const UNLINK_NODE_TAG: [u8; 4] = [0xff, b'U', 1, 0];
+pub const UNLINK_NODE_LEN: usize = UNLINK_NODE_TAG.len() + 8;
 pub const LINK_AT_HEADER_LEN: usize = 16;
 pub const TRUNCATE_AT_HEADER_LEN: usize = 16;
 pub const SYMLINK_AT_HEADER_LEN: usize = 16;

@@ -1,5 +1,6 @@
 #![no_std]
 pub mod namespace_policy;
+pub mod rename_guard;
 
 pub mod device_open;
 pub mod device_observation;
@@ -188,14 +189,18 @@ pub const SOCKET_AT_FLAGS_ALL: u32 = SOCKET_AT_BASE_ATTACHED | SOCKET_AT_ROOT_AT
 pub const UNLINK_AT_REMOVE_DIRECTORY: u32 = 1 << 0;
 pub const UNLINK_AT_BASE_ATTACHED: u32 = 1 << 1;
 pub const UNLINK_AT_ROOT_ATTACHED: u32 = 1 << 2;
-pub const UNLINK_AT_FLAGS_ALL: u32 = UNLINK_AT_REMOVE_DIRECTORY
+pub const UNLINK_AT_MATCH_NODE: u32 = 1 << 3;
+pub const UNLINK_AT_FLAGS_ALL: u32 = UNLINK_AT_MATCH_NODE
+    | UNLINK_AT_REMOVE_DIRECTORY
     | UNLINK_AT_BASE_ATTACHED
     | UNLINK_AT_ROOT_ATTACHED;
 
 pub const RENAME_AT_OLD_BASE_ATTACHED: u32 = 1 << 0;
 pub const RENAME_AT_NEW_BASE_ATTACHED: u32 = 1 << 1;
 pub const RENAME_AT_ROOT_ATTACHED: u32 = 1 << 2;
-pub const RENAME_AT_FLAGS_ALL: u32 = RENAME_AT_OLD_BASE_ATTACHED
+pub const RENAME_AT_GUARDED: u32 = 1 << 3;
+pub const RENAME_AT_FLAGS_ALL: u32 = RENAME_AT_GUARDED
+    | RENAME_AT_OLD_BASE_ATTACHED
     | RENAME_AT_NEW_BASE_ATTACHED
     | RENAME_AT_ROOT_ATTACHED;
 
