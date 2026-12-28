@@ -14,6 +14,10 @@ pub const BOOT_KEYS: [u64; 5] = [
     crate::storage::UPDATE,
 ];
 pub const ORIGIN: u64 = 8;
+pub const DIRECTORY_EPOCH: u64 = 9;
+pub const DIRECTORY_SUBMIT: u64 = 10;
+pub const DIRECTORY_REPLY_LIMIT: usize = 60;
+pub const DIRECTORY_FRAME_LIMIT: usize = 512;
 pub const INFO: u64 = 1;
 pub const READ: u64 = 2;
 pub const WRITE: u64 = 3;
@@ -35,6 +39,10 @@ impl Region {
     pub fn permits(self, op: u64, first: u64, length: usize) -> bool {
         match op {
             INFO | ORIGIN => first == 0 && length == 0,
+            DIRECTORY_EPOCH => !self.read_only && first == 0 && length == 8,
+            DIRECTORY_SUBMIT => {
+                !self.read_only && first != 0 && (DIRECTORY_REPLY_LIMIT..=DIRECTORY_FRAME_LIMIT).contains(&length)
+            }
             FLUSH => !self.read_only && first == 0 && length == 0,
             READ | WRITE => {
                 (op == READ || !self.read_only)
@@ -102,6 +110,32 @@ impl Device {
     }
     pub fn sectors(&self) -> u64 {
         self.region.sectors
+    }
+
+    /// 保護起動の専用領域だけが応答する。ディスクの世代とは別に扱う。
+    pub fn directory_epoch(&self) -> Result<u64, Failure> {
+        let mut bytes = [0; 8];
+        if !self.region.permits(DIRECTORY_EPOCH, 0, bytes.len()) {
+            return Err(Failure::Invalid);
+        }
+        let result = self.connection.exchange(DIRECTORY_EPOCH, 0, &mut bytes)?;
+        let epoch = u64::from_le_bytes(bytes);
+        if result != 0 || epoch == 0 {
+            return Err(Failure::Invalid);
+        }
+        Ok(epoch)
+    }
+
+    /// 位置を受け取らず、申請した起動世代とフレームをそのまま仲介する。
+    pub fn submit_directory(&self, epoch: u64, frame: &mut [u8]) -> Result<usize, Failure> {
+        if !self.region.permits(DIRECTORY_SUBMIT, epoch, frame.len()) {
+            return Err(Failure::Invalid);
+        }
+        let size = self.connection.exchange(DIRECTORY_SUBMIT, epoch, frame)?;
+        if size == 0 || size > DIRECTORY_REPLY_LIMIT as u64 {
+            return Err(Failure::Unknown);
+        }
+        Ok(size as usize)
     }
 
     pub fn read(&self, first: u64, output: &mut [u8]) -> Result<(), Failure> {
