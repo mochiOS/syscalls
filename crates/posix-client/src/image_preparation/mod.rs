@@ -82,6 +82,11 @@ pub unsafe trait Backend {
     unsafe fn deallocate_buffer(pointer: *mut u8, _capacity: usize) {
         unsafe { Self::deallocate(pointer) }
     }
+    /// Best-effort reclamation. The allocation must stay readable and valid
+    /// for deallocation even when the backend replaces these bytes with zeroes.
+    /// # Safety
+    /// This exclusive range belongs to a live allocate_buffer allocation.
+    unsafe fn discard_buffer(_start: *mut u8, _length: usize) {}
     fn close(handle: u32);
     /// Allocation hint for the next capture only. Reads, EOF probing and
     /// authentication always determine the actual contents and length.
@@ -568,7 +573,20 @@ impl<B: Backend> Preparation<B> {
         Ok(supplied)
     }
 
-    fn publish(&mut self, backend: &B) -> Result<(), c_int> {
+    fn load_image(
+        &mut self,
+        backend: &B,
+        image: u32,
+        environment: Environment<'_>,
+        identity: crate::process_image::Identity,
+    ) -> Result<(), c_int> {
+        self.begin()?;
+        self.source.capture(backend, image, MAX_IMAGE)?;
+        self.link(backend, None, environment, identity, None)?;
+        Ok(())
+    }
+
+    fn publish(&mut self, backend: &B, consume: bool) -> Result<(), c_int> {
         let length = self.image_bytes().len();
         B::critical(|| {
             self.handle = backend.create_image(length)?;
@@ -578,6 +596,7 @@ impl<B: Backend> Preparation<B> {
             Ok(())
         })?;
         let mut offset = 0;
+        let mut discarded = 0;
         while offset < length {
             // This is our private image object, not an arbitrary source
             // Provider. The backend may still return a shorter write.
@@ -588,6 +607,16 @@ impl<B: Backend> Preparation<B> {
                 return Err(EIO);
             }
             offset += n;
+            // Short writes can end inside a page. Reclaim only complete
+            // transferred blocks, and never discard a borrowed Prepared view.
+            let block = mnu_abi::provider::MAX_SHARED_READ_LEN;
+            if consume && offset - discarded >= block {
+                let buffer = if self.original { &mut self.source } else { &mut self.output };
+                // SAFETY: the write borrow ended, and the entire block is
+                // within the initialized prefix. No further read needs it.
+                unsafe { B::discard_buffer(buffer.pointer.add(discarded), block) };
+                discarded += block;
+            }
         }
         // Keep no writable/resize alias while requesting execution authority.
         B::critical(|| {
@@ -619,9 +648,13 @@ impl<B: Backend> Preparation<B> {
         identity: crate::process_image::Identity,
     ) -> Result<Launch<'_>, c_int> {
         use sha2::{Digest, Sha256};
-        let prepared = self.prepare(backend, image, environment, identity)?;
-        let digest = Sha256::digest(prepared.bytes).into();
-        let unchanged = prepared.source == prepared.bytes;
+        self.load_image(backend, image, environment, identity)?;
+        let digest = Sha256::digest(self.image_bytes()).into();
+        let unchanged = self.original || self.source.bytes() == self.output.bytes();
+        if !self.original {
+            B::critical(|| self.source = Buffer::default());
+        }
+        self.publish(backend, true)?;
         // Publish the empty owners before callbacks may abandon the
         // registered frame, including between Drop and field replacement.
         B::critical(|| {
@@ -650,10 +683,8 @@ impl<B: Backend> Preparation<B> {
         environment: Environment<'_>,
         identity: crate::process_image::Identity,
     ) -> Result<Prepared<'_>, c_int> {
-        self.begin()?;
-        self.source.capture(backend, image, MAX_IMAGE)?;
-        self.link(backend, None, environment, identity, None)?;
-        self.publish(backend)?;
+        self.load_image(backend, image, environment, identity)?;
+        self.publish(backend, false)?;
         Ok(Prepared {
             image: self.handle,
             source: self.source.bytes(),

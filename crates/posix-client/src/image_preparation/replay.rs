@@ -215,6 +215,9 @@ unsafe impl<B: Backend> Backend for Recording<B> {
     unsafe fn deallocate_buffer(pointer: *mut u8, capacity: usize) {
         unsafe { B::deallocate_buffer(pointer, capacity) }
     }
+    unsafe fn discard_buffer(start: *mut u8, length: usize) {
+        unsafe { B::discard_buffer(start, length) }
+    }
     fn close(h: u32) {
         B::close(h)
     }

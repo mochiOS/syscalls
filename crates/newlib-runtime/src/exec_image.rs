@@ -37,6 +37,20 @@ unsafe impl Backend for Runtime {
             unsafe { startup_storage::Buffer::release(pointer as usize, span) };
         }
     }
+    unsafe fn discard_buffer(start: *mut u8, length: usize) {
+        // Only full transfer blocks from private anonymous mappings qualify.
+        // A refused hint leaves the mapping intact until deallocate_buffer.
+        if length >= mnu_abi::provider::MAX_SHARED_READ_LEN
+            && length % PAGE_SIZE == 0
+            && start as usize % PAGE_SIZE == 0
+        {
+            let _ = syscall::raw_syscall2(
+                syscall::SyscallNumber::MemoryDiscard,
+                start as u64,
+                length as u64,
+            );
+        }
+    }
     fn close(handle: u32) {
         close_object_handle(handle);
     }
