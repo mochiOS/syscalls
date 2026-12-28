@@ -18,6 +18,25 @@ unsafe impl Backend for Runtime {
     unsafe fn deallocate(pointer: *mut u8) {
         unsafe { free(pointer.cast()) };
     }
+    fn allocate_buffer(capacity: usize) -> *mut u8 {
+        if capacity < mnu_abi::provider::MAX_SHARED_READ_LEN {
+            return Self::allocate(capacity);
+        }
+        // A freed libc block can remain resident in the process heap.
+        // Use an AS-accounted anonymous mapping for large captures instead.
+        startup_storage::Buffer::bounded(capacity, mnu_abi::exec::MAX_CAPTURED_IMAGE_BYTES)
+            .map(|buffer| buffer.into_raw().0 as *mut u8)
+            .unwrap_or(core::ptr::null_mut())
+    }
+    unsafe fn deallocate_buffer(pointer: *mut u8, capacity: usize) {
+        if capacity < mnu_abi::provider::MAX_SHARED_READ_LEN {
+            unsafe { Self::deallocate(pointer) };
+        } else if !pointer.is_null() {
+            // The live allocation already passed bounded's size checks.
+            let span = capacity.next_multiple_of(PAGE_SIZE);
+            unsafe { startup_storage::Buffer::release(pointer as usize, span) };
+        }
+    }
     fn close(handle: u32) {
         close_object_handle(handle);
     }
@@ -119,7 +138,7 @@ pub(super) fn with_image(
     image: u32,
     inputs: &exec_inputs::Inputs,
     identity: mochios_posix_client::process_image::Identity,
-    operation: impl FnOnce(shared::Prepared<'_>, &[u8]) -> Result<(), c_int>,
+    operation: impl FnOnce(shared::Launch<'_>, &[u8]) -> Result<(), c_int>,
 ) -> Result<(), c_int> {
     // Query only the retained handle. The hint never decides the number of
     // bytes read, their digest, or whether the executable may run.
@@ -140,7 +159,7 @@ pub(super) fn with_backend<B: Backend>(
     size: Option<usize>,
     inputs: &exec_inputs::Inputs,
     identity: mochios_posix_client::process_image::Identity,
-    operation: impl FnOnce(shared::Prepared<'_>, &[u8]) -> Result<(), c_int>,
+    operation: impl FnOnce(shared::Launch<'_>, &[u8]) -> Result<(), c_int>,
 ) -> Result<(), c_int> {
     use shared::replay::Recording;
     io_resources::with(
@@ -159,7 +178,7 @@ pub(super) fn with_backend<B: Backend>(
             io_resources::with(
                 || Ok(Preparation::<Recording<B>>::default()),
                 |preparation| {
-                    let prepared = preparation.prepare(
+                    let prepared = preparation.prepare_launch(
                         backend,
                         image,
                         Environment {

@@ -36,6 +36,15 @@ pub struct Prepared<'a> {
     pub loaded_objects: &'a [u8],
 }
 
+/// Only the read-only object and startup metadata survive preparation.
+/// The digest covers the exact bytes published by the loader.
+pub struct Launch<'a> {
+    pub image: u32,
+    pub digest: [u8; 32],
+    pub unchanged: bool,
+    pub process: crate::process_image::Process<'a>,
+}
+
 /// Selection metadata for an immutable input captured by this preparation.
 /// A pathname identifies a search candidate, never authenticates its contents.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +72,16 @@ pub unsafe trait Backend {
     /// # Safety
     /// The pointer is null or a live allocation returned by Self::allocate.
     unsafe fn deallocate(pointer: *mut u8);
+    /// As for allocate, but the owner tracks the exact capacity. Runtimes
+    /// can therefore return large scratch mappings to the OS immediately.
+    fn allocate_buffer(capacity: usize) -> *mut u8 {
+        Self::allocate(capacity)
+    }
+    /// # Safety
+    /// Pointer is null or came from allocate_buffer with this capacity.
+    unsafe fn deallocate_buffer(pointer: *mut u8, _capacity: usize) {
+        unsafe { Self::deallocate(pointer) }
+    }
     fn close(handle: u32);
     /// Allocation hint for the next capture only. Reads, EOF probing and
     /// authentication always determine the actual contents and length.
@@ -158,7 +177,7 @@ impl<B: Backend, const ZERO_TAIL: bool> Buffer<B, ZERO_TAIL> {
             return Ok(());
         }
         B::critical(|| {
-            let pointer = B::allocate(capacity);
+            let pointer = B::allocate_buffer(capacity);
             if pointer.is_null() {
                 return Err(ENOMEM);
             }
@@ -169,7 +188,7 @@ impl<B: Backend, const ZERO_TAIL: bool> Buffer<B, ZERO_TAIL> {
                 if ZERO_TAIL {
                     ptr::write_bytes(pointer.add(self.length), 0, capacity - self.length);
                 }
-                B::deallocate(self.pointer);
+                B::deallocate_buffer(self.pointer, self.capacity);
             }
             self.pointer = pointer;
             self.capacity = capacity;
@@ -198,7 +217,7 @@ impl<B: Backend> Buffer<B> {
             return Err(ENOEXEC);
         }
         B::critical(|| {
-            let pointer = B::allocate(source.len());
+            let pointer = B::allocate_buffer(source.len());
             if pointer.is_null() {
                 return Err(ENOMEM);
             }
@@ -269,7 +288,7 @@ impl<B: Backend> Buffer<B> {
 }
 impl<B: Backend, const ZERO_TAIL: bool> Drop for Buffer<B, ZERO_TAIL> {
     fn drop(&mut self) {
-        B::critical(|| unsafe { B::deallocate(self.pointer) });
+        B::critical(|| unsafe { B::deallocate_buffer(self.pointer, self.capacity) });
     }
 }
 
@@ -588,6 +607,40 @@ impl<B: Backend> Preparation<B> {
         } else {
             self.output.bytes()
         }
+    }
+
+    /// Release transient byte buffers before the kernel needs memory for
+    /// its own authenticated snapshot and the new process address space.
+    pub fn prepare_launch(
+        &mut self,
+        backend: &B,
+        image: u32,
+        environment: Environment<'_>,
+        identity: crate::process_image::Identity,
+    ) -> Result<Launch<'_>, c_int> {
+        use sha2::{Digest, Sha256};
+        let prepared = self.prepare(backend, image, environment, identity)?;
+        let digest = Sha256::digest(prepared.bytes).into();
+        let unchanged = prepared.source == prepared.bytes;
+        // Publish the empty owners before callbacks may abandon the
+        // registered frame, including between Drop and field replacement.
+        B::critical(|| {
+            self.source = Buffer::default();
+            self.output = Buffer::default();
+        });
+        Ok(Launch {
+            image: self.handle,
+            digest,
+            unchanged,
+            process: crate::process_image::Process {
+                image: self.executable,
+                identity,
+                lifecycle: self.lifecycle.bytes(),
+                tls: self.tls.bytes(),
+                indirect: self.indirect.bytes(),
+                loaded_objects: self.loaded_objects.bytes(),
+            },
+        })
     }
 
     pub fn prepare(

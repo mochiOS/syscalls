@@ -13,10 +13,13 @@ pub(super) struct Buffer {
 }
 impl Buffer {
     pub(super) fn new(length: usize) -> Result<Self, c_int> {
+        Self::bounded(length, 2 * mochios_posix_client::startup_metadata::MAX_BYTES)
+    }
+    pub(super) fn bounded(length: usize, maximum: usize) -> Result<Self, c_int> {
         let capacity = length
             .checked_add(PAGE_SIZE - 1)
             .map(|n| n & !(PAGE_SIZE - 1))
-            .filter(|n| *n != 0 && *n <= 2 * mochios_posix_client::startup_metadata::MAX_BYTES)
+            .filter(|n| *n != 0 && *n <= maximum)
             .ok_or(E2BIG)?;
         let base =
             address_space::current()?.map(0, capacity as u64, NATIVE_READ_WRITE, 0, 0, 0)? as usize;

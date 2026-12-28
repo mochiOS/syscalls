@@ -1,7 +1,6 @@
 //! Execute retained image objects. Neither authorization nor loading reopens a path.
 use super::*;
 use mochios_posix_client::image_preparation::Backend;
-use sha2::{Digest, Sha256};
 
 pub(super) fn with_startup(
     inputs: &exec_inputs::Inputs,
@@ -195,23 +194,13 @@ pub(super) fn with_authorized_image(
             inputs,
             execfn,
             fresh,
-            mochios_posix_client::process_image::Process {
-                image: prepared.executable,
-                identity: credentials,
-                lifecycle: prepared.lifecycle,
-                tls: prepared.tls,
-                indirect: prepared.indirect,
-                loaded_objects: prepared.loaded_objects,
-            },
+            prepared.process,
             |startup, length| {
                 io_resources::with(
                     || Ok(ExecResources::default()),
                     |authorization| {
-                        // Measure the exact retained output, rather than reading
-                        // either the mutable original or a newly prepared object
-                        // again across callback-capable I/O.
-                        let digest: [u8; 32] = Sha256::digest(prepared.bytes).into();
-                        if prepared.source == prepared.bytes {
+                        let digest = prepared.digest;
+                        if prepared.unchanged {
                             authorize(prepared.image, identity, &digest, None, authorization)?;
                         } else {
                             io_resources::with(
