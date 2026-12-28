@@ -13,21 +13,21 @@ pub const BOOT_KEYS: [u64; 5] = [
     crate::storage::CATALOG,
     crate::storage::UPDATE,
 ];
-pub const ORIGIN: u64 = 8;
+pub const ORIGIN: u64 = mnu_abi::domain::block::ORIGIN;
 pub const DIRECTORY_EPOCH: u64 = 9;
 pub const DIRECTORY_SUBMIT: u64 = 10;
 pub const DIRECTORY_REPLY_LIMIT: usize = 60;
 pub const DIRECTORY_REFERENCE_REPLY_LIMIT: usize = 78;
 pub const DIRECTORY_FRAME_LIMIT: usize = 512;
-pub const INFO: u64 = 1;
-pub const READ: u64 = 2;
-pub const WRITE: u64 = 3;
-pub const FLUSH: u64 = 4;
+pub const INFO: u64 = mnu_abi::domain::block::INFO;
+pub const READ: u64 = mnu_abi::domain::block::READ;
+pub const WRITE: u64 = mnu_abi::domain::block::WRITE;
+pub const FLUSH: u64 = mnu_abi::domain::block::FLUSH;
 pub const RESERVE: u64 = 5;
 pub const COMMIT: u64 = 6;
 pub const QUERY: u64 = 7;
-pub const READ_ONLY: u64 = 1 << 62;
-pub const SECTOR: usize = 512;
+pub const READ_ONLY: u64 = mnu_abi::domain::block::READ_ONLY;
+pub const SECTOR: usize = mnu_abi::boot_media::SECTOR_BYTES;
 pub const MAX_BYTES: usize = 256 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

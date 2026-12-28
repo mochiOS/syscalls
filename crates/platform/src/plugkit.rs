@@ -3,6 +3,8 @@
 use crate::{handle, ipc};
 use alloc::vec::Vec;
 
+pub mod relay;
+
 pub const HELLO: u64 = 0x504c_5547_0002_0001;
 pub const CHALLENGE: [u64; 2] = [HELLO + 1, HELLO + 2];
 pub const MAX_HELLO: usize = 1024;
@@ -107,7 +109,17 @@ mod tests {
     }
 }
 
-pub const IDENTIFY: u64 = 0x504c_5502;
+pub use mnu_abi::domain::{DeviceOffer, IDENTIFY_DEVICE as IDENTIFY, OFFER_BYTES};
+
+/// Read metadata only from the connection selected by the platform.
+pub fn identify<'a>(
+    connection: &crate::domain::Connection,
+    frame: &'a mut [u8; OFFER_BYTES],
+) -> Option<DeviceOffer<'a>> {
+    frame.fill(0);
+    let instance = connection.exchange(IDENTIFY, 0, frame).ok()?;
+    DeviceOffer::decode(instance, frame)
+}
 
 pub fn inherited() -> impl Iterator<Item = (u64, u32)> {
     use mnu_abi::domain::{DEVICE_BASE, DEVICE_SLOTS};

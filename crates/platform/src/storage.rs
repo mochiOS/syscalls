@@ -16,15 +16,10 @@ pub use mnu_abi::{
 
 pub const CATALOG: u64 = 0x424c_4b01_0000_0004;
 pub const UPDATE: u64 = 0x424c_4b01_0000_0005;
-pub const CONTROL: u64 = 16;
-pub const REGION_READ: u64 = 17;
-pub const REGION_WRITE: u64 = 18;
-pub const REGION_FLUSH: u64 = 19;
-pub const DESCRIBE: u64 = 20;
-pub const STATE_READ: u64 = 21;
-pub const STATE_WRITE: u64 = 22;
-const RELEASE_UPDATE: u64 = 23;
-const QUERY_UPDATE: u64 = 24;
+pub use mnu_abi::boot_media::{
+    CONTROL, DESCRIBE, REGION_FLUSH, REGION_READ, REGION_WRITE, STATE_READ, STATE_WRITE,
+};
+use mnu_abi::boot_media::{self as wire, QUERY_UPDATE, RELEASE_UPDATE, SECTOR_BYTES};
 
 pub fn outcome_unknown(error: SysError) -> bool {
     error.raw() == i64::from(mnu_abi::cext::OUTCOME_UNKNOWN)
@@ -50,16 +45,10 @@ pub fn control(request: DeviceControlRequest) -> SysResult<DeviceControlResponse
         | STORAGE_CONTROL_INSTALL_PARTITION => crate::block::REGISTRATION,
         _ => CATALOG,
     };
-    if request.reserved0 != 0 {
-        return Err(SysError::from_raw(EINVAL as i64));
-    }
+    let mut data = request
+        .encode()
+        .ok_or_else(|| SysError::from_raw(EINVAL as i64))?;
     let connection = Connection::connect(handle::inherited(key)?).map_err(transport)?;
-    let mut data = [0; 40];
-    data[..2].copy_from_slice(&request.operation.to_le_bytes());
-    data[4..8].copy_from_slice(&request.device_id.to_le_bytes());
-    for (slot, argument) in data[8..].chunks_exact_mut(8).zip(request.arguments) {
-        slot.copy_from_slice(&argument.to_le_bytes());
-    }
     if connection
         .exchange(CONTROL, 0, &mut data)
         .map_err(transport)?
@@ -67,15 +56,7 @@ pub fn control(request: DeviceControlRequest) -> SysResult<DeviceControlResponse
     {
         return Err(failed());
     }
-    let mut values = [0; 4];
-    for (value, bytes) in values.iter_mut().zip(data[8..].chunks_exact(8)) {
-        *value = u64::from_le_bytes(bytes.try_into().map_err(|_| failed())?);
-    }
-    Ok(DeviceControlResponse {
-        status: u32::from_le_bytes(data[..4].try_into().map_err(|_| failed())?),
-        device_id: u32::from_le_bytes(data[4..8].try_into().map_err(|_| failed())?),
-        values,
-    })
+    DeviceControlResponse::decode(&data).ok_or_else(failed)
 }
 
 /// Explicit mutation RPC. A consent-only portal request cannot execute it.
@@ -209,19 +190,19 @@ impl UpdateReservation {
             self.copies = 0;
             return Ok(u64::from(next));
         }
-        if self.owner != Some(sender) || (operation >> 32) as u32 != self.serial {
+        let (op, id) = wire::split(operation);
+        if self.owner != Some(sender) || id != self.serial {
             return Err(Failure::Invalid);
         }
-        let op = operation & u64::from(u32::MAX);
         match op {
             RELEASE_UPDATE if argument == 0 && bytes.is_empty() => {
                 self.owner = None;
                 return Ok(0);
             }
-            STATE_READ if argument < 2 && bytes.len() == 512 => {}
-            STATE_WRITE if self.copies == 3 && argument < 2 && bytes.len() == 512 => {}
+            STATE_READ if argument < 2 && bytes.len() == SECTOR_BYTES => {}
+            STATE_WRITE if self.copies == 3 && argument < 2 && bytes.len() == SECTOR_BYTES => {}
             REGION_WRITE if self.copies != 3 => return Err(Failure::Invalid),
-            REGION_READ | REGION_WRITE if !bytes.is_empty() && bytes.len() % 512 == 0 => {}
+            REGION_READ | REGION_WRITE if !bytes.is_empty() && bytes.len() % SECTOR_BYTES == 0 => {}
             REGION_FLUSH if argument == 0 && bytes.is_empty() => {}
             _ => return Err(Failure::Invalid),
         }
@@ -321,7 +302,7 @@ pub struct Session {
 
 impl Session {
     pub fn open(key: u64, id: u32) -> SysResult<Self> {
-        if key != CATALOG || id & 0x8000_0000 == 0 {
+        if key != CATALOG || !wire::is_region(id) {
             return Err(SysError::from_raw(EINVAL as i64));
         }
         let link = Connection::connect(handle::inherited(key)?).map_err(transport)?;
@@ -338,7 +319,7 @@ impl Session {
         let previous = link.exchange(QUERY_UPDATE, 0, &mut []).map_err(transport)?;
         if previous != 0 {
             let id = u32::try_from(previous).map_err(|_| failed())?;
-            link.exchange(RELEASE_UPDATE | u64::from(id) << 32, 0, &mut [])
+            link.exchange(wire::tagged(RELEASE_UPDATE, id), 0, &mut [])
                 .map_err(transport)?;
         }
         let grant = link.exchange(DESCRIBE, 0, layout).map_err(transport)?;
@@ -359,7 +340,7 @@ impl Session {
         }
         match self
             .link
-            .exchange(op | u64::from(self.id) << 32, index, bytes)
+            .exchange(wire::tagged(op, self.id), index, bytes)
         {
             Ok(0) => Ok(()),
             Err(error) => Err(transport(error)),
@@ -369,21 +350,21 @@ impl Session {
 
     fn transfer(&self, first: u64, data: &mut [u8], write: bool) -> SysResult<()> {
         if data.is_empty()
-            || data.len() % 512 != 0
-            || first.checked_add((data.len() / 512) as u64).is_none()
+            || data.len() % SECTOR_BYTES != 0
+            || first.checked_add((data.len() / SECTOR_BYTES) as u64).is_none()
         {
             return Err(SysError::from_raw(EINVAL as i64));
         }
-        let chunk = self.link.maximum() / 512 * 512;
+        let chunk = self.link.maximum() / SECTOR_BYTES * SECTOR_BYTES;
         if chunk == 0 {
             return Err(failed());
         }
         let op = if write { REGION_WRITE } else { REGION_READ };
         for (i, part) in data.chunks_mut(chunk).enumerate() {
-            let offset = first + (i * chunk / 512) as u64;
+            let offset = first + (i * chunk / SECTOR_BYTES) as u64;
             if self
                 .link
-                .exchange(op | u64::from(self.id) << 32, offset, part)
+                .exchange(wire::tagged(op, self.id), offset, part)
                 .map_err(transport)?
                 != 0
             {
@@ -407,7 +388,7 @@ impl Session {
     pub fn flush(&self) -> SysResult<()> {
         match self
             .link
-            .exchange(REGION_FLUSH | u64::from(self.id) << 32, 0, &mut [])
+            .exchange(wire::tagged(REGION_FLUSH, self.id), 0, &mut [])
         {
             Ok(0) => Ok(()),
             Err(error) => Err(transport(error)),
@@ -421,7 +402,7 @@ impl Drop for Session {
         if self.update.is_some() {
             let _ = self
                 .link
-                .exchange(RELEASE_UPDATE | u64::from(self.id) << 32, 0, &mut []);
+                .exchange(wire::tagged(RELEASE_UPDATE, self.id), 0, &mut []);
         }
     }
 }
