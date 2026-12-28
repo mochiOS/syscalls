@@ -10,6 +10,15 @@ pub fn file_revision(status: protocol::FileStatus) -> Option<FileRevision> {
     if status.mode & 0o170000 != 0o100000 {
         return None;
     }
+    entry_revision(status)
+}
+
+// A non-replacing move may also rename a directory or the link itself.
+// Keep file_revision strictly regular-file-only for document publication.
+fn entry_revision(status: protocol::FileStatus) -> Option<FileRevision> {
+    if !matches!(status.mode & 0o170000, 0o100000 | 0o040000 | 0o120000) {
+        return None;
+    }
     let volume = u32::try_from(status.device).ok()?;
     let inode = u32::try_from(status.inode).ok()?;
     Some(FileRevision {
@@ -1829,6 +1838,16 @@ impl<T: ObjectTransport> Client<T> {
         self.rename_at_checked(old_base, old_path, new_base, new_path, None).map(|_| ())
     }
 
+    /// Observe an entry for guarded moves, including a directory or the link itself.
+    pub fn entry_revision_at(
+        &self,
+        base: StatAtBase<T::Handle>,
+        path: impl AsRef<[u8]>,
+    ) -> Result<FileRevision, ClientError<T::Error>> {
+        let status = self.stat_at(base, protocol::STAT_NOFOLLOW, path)?;
+        entry_revision(status).ok_or(ClientError::Remote(-22))
+    }
+
     /// Apply optional revision checks in the same filesystem operation as rename.
     /// The returned revision is captured before the next filesystem mutation.
     /// A guard consumes RenameGuard::LEN bytes of the combined path budget;
@@ -1886,7 +1905,11 @@ impl<T: ObjectTransport> Client<T> {
         )?;
         if let Some(guard) = guard {
             let status = protocol::decode_file_status(&response[..len]).map_err(ClientError::Protocol)?;
-            let revision = file_revision(status).ok_or(ClientError::MismatchedResponse)?;
+            let revision = if guard.destination.is_none() {
+                entry_revision(status)
+            } else {
+                file_revision(status)
+            }.ok_or(ClientError::MismatchedResponse)?;
             if revision.node_id != guard.source.node_id {
                 return Err(ClientError::MismatchedResponse);
             }

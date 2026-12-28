@@ -1,5 +1,7 @@
 //! Optional compare-and-rename precondition. The namespace owner checks both
-//! regular files after path resolution, before publishing an update.
+//! entries after path resolution, before publishing an update. Replacement
+//! requires regular files. A move to an absent name also accepts a directory
+//! or symlink source without following the final component.
 //! Access time is deliberately excluded: merely reading is not a revision.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Revision {
