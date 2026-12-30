@@ -5,6 +5,8 @@ use alloc::{string::String, vec::Vec};
 pub struct PackageBinary {
     pub path: String,
     pub file: Option<String>,
+    /// Request the public SEND endpoint for a protected Application.
+    pub protected_domain: bool,
     pub capability_profile: Option<String>,
     pub requires: Vec<String>,
     /// Own-package asset exports available to this executable.

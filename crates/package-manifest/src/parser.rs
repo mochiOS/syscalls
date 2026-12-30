@@ -128,6 +128,10 @@ pub(super) fn manifest(root: &Table) -> Option<(PackageManifest, Option<String>,
         result.binaries.push(PackageBinary {
             path: alias(table, "path", "entry")?.unwrap_or_default(),
             file: optional_string(table, "file")?,
+            protected_domain: match table.get("protected_domain") {
+                None => false,
+                Some(value) => value.as_bool()?,
+            },
             capability_profile: optional_string(table, "capability_profile")?,
             requires: requirements(table)?,
             resource_exports: strings(table, "resource_exports", MAX_REQUIREMENTS)?,

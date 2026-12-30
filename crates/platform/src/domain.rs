@@ -4,6 +4,9 @@ use alloc::vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 use mnu_abi::domain::{HEADER, Header, MAX_FRAME, MAX_PAYLOAD};
 
+/// Fixed launch grant. No authority is inferred from this key by IPM.
+pub const PROTECTED: u64 = 0x4d43_5803_0000_0001;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Failure {
     Invalid,

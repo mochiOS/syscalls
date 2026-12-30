@@ -62,6 +62,9 @@ pub(crate) fn validate(
     }
 
     for binary in &package.binaries {
+        if binary.protected_domain && binary.kind.as_deref() != Some("application") {
+            return None;
+        }
         if binary.path.is_empty() || !valid_protocol(binary) {
             return None;
         }
