@@ -5,6 +5,8 @@ pub const RESPONSE_LEN: usize = 24;
 
 pub const LOCK: u16 = 1;
 pub const LOG_OUT: u16 = 2;
+// One-way event, never a session command or response.
+const DESKTOP_PROGRESS: u16 = 7;
 const RESPONSE_BIT: u16 = 0x8000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,6 +93,22 @@ pub fn decode_response(bytes: &[u8]) -> Result<Response, DecodeError> {
         session_id,
         status: i32::from_le_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]),
     })
+}
+
+/// A completed shell event-loop iteration, measured on the shared monotonic clock.
+pub fn desktop_progress(session_id: u64, completed_ms: u64) -> [u8; 24] {
+    let mut bytes = [0; 24];
+    encode_header(&mut bytes, DESKTOP_PROGRESS, session_id);
+    bytes[16..].copy_from_slice(&completed_ms.to_le_bytes());
+    bytes
+}
+
+pub fn decode_desktop_progress(bytes: &[u8]) -> Result<(u64, u64), DecodeError> {
+    let (opcode, session_id) = decode_header(bytes, 24)?;
+    if opcode != DESKTOP_PROGRESS {
+        return Err(DecodeError::UnknownOpcode);
+    }
+    Ok((session_id, u64::from_le_bytes(bytes[16..].try_into().unwrap())))
 }
 
 fn encode_header(output: &mut [u8], opcode: u16, session_id: u64) {
