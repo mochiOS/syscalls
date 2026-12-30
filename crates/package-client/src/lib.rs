@@ -25,10 +25,8 @@ fn denied() -> io::Error {
     )
 }
 fn invalid() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::InvalidData,
-        "invalid package transaction response",
-    )
+    // A broken IPC exchange is not evidence of a bad package.
+    io::Error::other("invalid package transaction response")
 }
 fn native(error: p::syscall::SysError) -> io::Error {
     io::Error::from_raw_os_error(error.errno().unwrap_or(libc::EIO as u64) as i32)
@@ -326,8 +324,16 @@ fn transaction(mutation: wire::Mutation, subject: &str, path: Option<&str>,
     if response.objects.count != 0 {
         return Err(invalid());
     }
-    match protocol::decode_status(&result[..response.length], request_id).map_err(|_| invalid())? {
+    commit_result(&result[..response.length], request_id)
+}
+
+fn commit_result(bytes: &[u8], request_id: u64) -> io::Result<()> {
+    match protocol::decode_status(bytes, request_id).map_err(|_| invalid())? {
         0 => Ok(()),
+        protocol::STATUS_PAYLOAD_MISMATCH => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "package contents do not match the signed manifest",
+        )),
         status if status < 0 => Err(native(p::syscall::SysError::from_raw(i64::from(status)))),
         _ => Err(invalid()),
     }
@@ -433,4 +439,23 @@ pub fn installed() -> io::Result<Vec<InstalledPackage>> {
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_valid_mismatch_reply_reports_bad_package_data() {
+        let mut bytes = [0; protocol::HEADER_LEN];
+        protocol::encode_status(42, protocol::STATUS_PAYLOAD_MISMATCH, &mut bytes).unwrap();
+        let kind = |reply: &[u8], id| commit_result(reply, id).unwrap_err().kind();
+        assert_eq!(kind(&bytes, 42), io::ErrorKind::InvalidData);
+        assert_eq!(kind(&bytes, 43), io::ErrorKind::Other);
+        assert_eq!(kind(&bytes[1..], 42), io::ErrorKind::Other);
+        protocol::encode_status(42, -13, &mut bytes).unwrap();
+        assert_eq!(kind(&bytes, 42), io::ErrorKind::PermissionDenied);
+        protocol::encode_status(42, 0, &mut bytes).unwrap();
+        commit_result(&bytes, 42).unwrap();
+    }
 }

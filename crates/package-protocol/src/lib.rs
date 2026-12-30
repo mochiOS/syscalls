@@ -14,6 +14,10 @@ pub const MAX_VERSION_LEN: usize = 128;
 pub const MAX_KIND_LEN: usize = 32;
 pub const MAX_PACKAGES: usize = 1024;
 
+/// POSIX wire EBADMSG. A commit found payload bytes inconsistent with the
+/// signed manifest. Authorization failures retain their separate EACCES status.
+pub const STATUS_PAYLOAD_MISMATCH: i32 = -74;
+
 pub const OP_INSTALL: u16 = 1;
 pub const OP_UPDATE: u16 = 2;
 pub const OP_REMOVE: u16 = 3;
